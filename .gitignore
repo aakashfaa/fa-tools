@@ -3,3 +3,23 @@
 xcuserdata/
 DerivedData/
 .build/
+Build/
+*.moved-aside
+*.hmap
+*.ipa
+*.dSYM
+*.dSYM.zip
+*.xcarchive
+.swiftpm/
+
+# Office lock files
+~$*.docx
+~$*.doc
+~$*.xlsx
+
+# Supabase CLI local state
+supabase/.branches/
+supabase/.temp/
+
+# Claude Code local (personal) settings - not shared project config
+.claude/settings.local.json

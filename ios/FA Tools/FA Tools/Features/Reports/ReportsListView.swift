@@ -1,0 +1,123 @@
+//
+//  ReportsListView.swift
+//  FA Tools
+//
+//  Tapping "+" immediately creates a report with prefilled date/time/weather/
+//  reporter and drops the user straight into capture - no form to fill in
+//  first. Works fully offline; report_number stays provisional until synced.
+//
+
+import SwiftData
+import SwiftUI
+
+struct ReportsListView: View {
+    let project: Project
+
+    @Environment(\.modelContext) private var modelContext
+    @State private var isCreating = false
+    @State private var createdReport: FieldReport?
+    @State private var showingFloorPlans = false
+
+    private var sortedReports: [FieldReport] {
+        project.reports.sorted { $0.createdAt > $1.createdAt }
+    }
+
+    var body: some View {
+        List {
+            ForEach(sortedReports) { report in
+                NavigationLink(destination: ReportDetailView(report: report)) {
+                    ReportRow(report: report)
+                }
+            }
+        }
+        .listStyle(.plain)
+        .navigationTitle(project.name)
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button {
+                    showingFloorPlans = true
+                } label: {
+                    Image(systemName: "map")
+                }
+            }
+            ToolbarItem(placement: .topBarTrailing) {
+                Button {
+                    Task { await createReport() }
+                } label: {
+                    if isCreating {
+                        ProgressView()
+                    } else {
+                        Image(systemName: "plus.circle.fill")
+                    }
+                }
+                .disabled(isCreating)
+            }
+        }
+        .sheet(isPresented: $showingFloorPlans) {
+            NavigationStack {
+                FloorPlanManagementView(project: project)
+            }
+        }
+        .overlay {
+            if sortedReports.isEmpty {
+                ContentUnavailableView(
+                    "No Field Reports",
+                    systemImage: "doc.text",
+                    description: Text("Tap + to start a new site visit report.")
+                )
+            }
+        }
+        .navigationDestination(item: $createdReport) { report in
+            ReportDetailView(report: report)
+        }
+    }
+
+    private func createReport() async {
+        isCreating = true
+        defer { isCreating = false }
+
+        LocationWeatherService.shared.requestLocation()
+        try? await Task.sleep(nanoseconds: 800_000_000)
+        let weather = await LocationWeatherService.shared.fetchWeatherSummary()
+
+        let nextSequence = (project.reports.map(\.localSequenceNumber).max() ?? 0) + 1
+        let report = FieldReport(
+            project: project,
+            localSequenceNumber: nextSequence,
+            reporterUserID: AuthService.shared.currentUserID ?? UUID(),
+            reporterName: AuthService.shared.currentUserFullName ?? "",
+            weatherSummary: weather
+        )
+        modelContext.insert(report)
+        try? modelContext.save()
+        SyncService.shared.triggerSync()
+        createdReport = report
+    }
+}
+
+private struct ReportRow: View {
+    let report: FieldReport
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 8) {
+                Text("Report \(report.displayNumber)")
+                    .font(FATextStyle.cardTitle)
+                    .foregroundStyle(FAColor.navy)
+                if report.reportNumber == nil {
+                    Text("DRAFT")
+                        .font(FATextStyle.caption)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(FAColor.lightGrayFill)
+                        .clipShape(Capsule())
+                }
+            }
+            Text(report.reportDate.formatted(date: .abbreviated, time: .omitted))
+                .font(FATextStyle.caption)
+                .foregroundStyle(FAColor.midGray)
+        }
+        .padding(.vertical, 4)
+    }
+}
