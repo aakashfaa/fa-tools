@@ -21,6 +21,12 @@ struct FloorPlanUploadView: View {
     let project: Project
     let levelName: String
     var existingFloorPlan: ProjectFloorPlan?
+    /// Forwarded to FloorPlanCalibrationView so the presenter of *this* view
+    /// can unwind the whole upload → calibrate flow at once (this view is one
+    /// push deep, calibration is two), instead of leaving the user back on
+    /// this now-stale upload screen. When nil, only the calibration screen is
+    /// popped.
+    var onCalibrated: (() -> Void)?
 
     @Environment(\.modelContext) private var modelContext
 
@@ -66,7 +72,15 @@ struct FloorPlanUploadView: View {
             }
         }
         .navigationDestination(item: $preparedFloorPlan) { plan in
-            FloorPlanCalibrationView(floorPlan: plan, project: project)
+            FloorPlanCalibrationView(floorPlan: plan, project: project) {
+                if let onCalibrated {
+                    // Presenter unwinds this view too (popping its children
+                    // with it), landing the user back on the floor plan list.
+                    onCalibrated()
+                } else {
+                    preparedFloorPlan = nil
+                }
+            }
         }
     }
 

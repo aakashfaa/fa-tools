@@ -35,12 +35,14 @@ struct ProjectDTO: Codable {
     var clientName: String?
     var location: String?
     var levels: [String]
+    var reportNumberPrefix: String
     var createdBy: UUID?
 
     enum CodingKeys: String, CodingKey {
         case id, name, number, levels
         case clientName = "client_name"
         case location
+        case reportNumberPrefix = "report_number_prefix"
         case createdBy = "created_by"
     }
 }
@@ -50,6 +52,10 @@ struct ProjectDTO: Codable {
 struct FieldReportInsertDTO: Codable {
     var id: UUID
     var projectId: UUID
+    /// Nil lets the server's `assign_report_number` trigger assign the next
+    /// number; non-nil (set when the user manually numbers a report before
+    /// it's ever synced) is sent through so the trigger leaves it alone.
+    var reportNumber: Int?
     var reportDate: String
     var title: String
     var reporterId: UUID
@@ -57,11 +63,16 @@ struct FieldReportInsertDTO: Codable {
     var startTime: Date
     var generalNotes: String?
     var copies: String?
+    var includeGeneralNotes: Bool
+    var includeLocationPhotos: Bool
+    var includeFloorReferences: Bool
+    var displayNumberOverride: String?
     var status: String
 
     enum CodingKeys: String, CodingKey {
         case id
         case projectId = "project_id"
+        case reportNumber = "report_number"
         case reportDate = "report_date"
         case title
         case reporterId = "reporter_id"
@@ -69,6 +80,10 @@ struct FieldReportInsertDTO: Codable {
         case startTime = "start_time"
         case generalNotes = "general_notes"
         case copies
+        case includeGeneralNotes = "include_general_notes"
+        case includeLocationPhotos = "include_location_photos"
+        case includeFloorReferences = "include_floor_references"
+        case displayNumberOverride = "display_number_override"
         case status
     }
 }
@@ -84,6 +99,10 @@ struct FieldReportRowDTO: Codable {
     var startTime: Date
     var generalNotes: String?
     var copies: String?
+    var includeGeneralNotes: Bool
+    var includeLocationPhotos: Bool
+    var includeFloorReferences: Bool
+    var displayNumberOverride: String?
     var status: String
 
     enum CodingKeys: String, CodingKey {
@@ -97,6 +116,10 @@ struct FieldReportRowDTO: Codable {
         case startTime = "start_time"
         case generalNotes = "general_notes"
         case copies
+        case includeGeneralNotes = "include_general_notes"
+        case includeLocationPhotos = "include_location_photos"
+        case includeFloorReferences = "include_floor_references"
+        case displayNumberOverride = "display_number_override"
         case status
     }
 }
@@ -187,6 +210,33 @@ struct FieldReportItemPhotoInsertDTO: Codable {
     }
 }
 
+// MARK: - Field Report Item Reference
+
+/// Both the push/upsert payload and the pull payload - unlike field_reports /
+/// field_report_items there's no trigger-assigned column to read back, so no
+/// Insert/Row split is needed. `created_at` is omitted entirely: it's NOT NULL
+/// DEFAULT now() server-side (Postgrest applies the default for any column
+/// absent from the payload) and nothing in the app displays it - the row's
+/// user-visible date comes from the *origin item*, not the reference.
+/// `item_id` is the wire name for the local model's `originItemID`.
+struct FieldReportItemReferenceDTO: Codable {
+    var id: UUID
+    var reportId: UUID
+    var itemId: UUID
+    var note: String?
+    var sortOrder: Int
+    var createdBy: UUID
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case reportId = "report_id"
+        case itemId = "item_id"
+        case note
+        case sortOrder = "sort_order"
+        case createdBy = "created_by"
+    }
+}
+
 // MARK: - Project Floor Plan
 
 /// Push/upsert payload. Omits `updated_at` (DB default `now()`, kept fresh by
@@ -226,6 +276,39 @@ struct ProjectFloorPlanDTO: Codable {
         case rotationDegrees = "rotation_degrees"
         case calibratedAt = "calibrated_at"
         case updatedBy = "updated_by"
+    }
+}
+
+// MARK: - Project Members
+
+/// Nested `profiles` object joined via Supabase's embedded-resource select
+/// syntax (`profiles:user_id(email, full_name)`). Nil for a still-pending
+/// invite where `user_id` hasn't resolved to a real account yet.
+struct ProjectMemberProfileDTO: Codable {
+    var email: String
+    var fullName: String?
+
+    enum CodingKeys: String, CodingKey {
+        case email
+        case fullName = "full_name"
+    }
+}
+
+struct ProjectMemberRowDTO: Codable {
+    var id: UUID
+    var userId: UUID?
+    var invitedEmail: String?
+    var role: String
+    var status: String
+    var profile: ProjectMemberProfileDTO?
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case userId = "user_id"
+        case invitedEmail = "invited_email"
+        case role
+        case status
+        case profile = "profiles"
     }
 }
 

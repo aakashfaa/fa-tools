@@ -11,6 +11,11 @@ Build/
 *.dSYM.zip
 *.xcarchive
 .swiftpm/
+ios/build/
+
+# App Store Connect API private keys — these belong in
+# ~/.appstoreconnect/private_keys/, never in the repo.
+*.p8
 
 # Office lock files
 ~$*.docx
@@ -23,3 +28,7 @@ supabase/.temp/
 
 # Claude Code local (personal) settings - not shared project config
 .claude/settings.local.json
+
+# Business/strategy work product — research, drafts, internal notes.
+# Not source, not for the repo history.
+biz/

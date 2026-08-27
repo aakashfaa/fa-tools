@@ -16,10 +16,10 @@ struct ReportsListView: View {
     @Environment(\.modelContext) private var modelContext
     @State private var isCreating = false
     @State private var createdReport: FieldReport?
-    @State private var showingFloorPlans = false
+    @State private var showingSettings = false
 
     private var sortedReports: [FieldReport] {
-        project.reports.sorted { $0.createdAt > $1.createdAt }
+        project.reports.sorted { ($0.reportDate, $0.createdAt) > ($1.reportDate, $1.createdAt) }
     }
 
     var body: some View {
@@ -36,9 +36,9 @@ struct ReportsListView: View {
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Button {
-                    showingFloorPlans = true
+                    showingSettings = true
                 } label: {
-                    Image(systemName: "map")
+                    Image(systemName: "gearshape")
                 }
             }
             ToolbarItem(placement: .topBarTrailing) {
@@ -54,9 +54,9 @@ struct ReportsListView: View {
                 .disabled(isCreating)
             }
         }
-        .sheet(isPresented: $showingFloorPlans) {
+        .sheet(isPresented: $showingSettings) {
             NavigationStack {
-                FloorPlanManagementView(project: project)
+                ProjectSettingsView(project: project)
             }
         }
         .overlay {
@@ -81,7 +81,16 @@ struct ReportsListView: View {
         try? await Task.sleep(nanoseconds: 800_000_000)
         let weather = await LocationWeatherService.shared.fetchWeatherSummary()
 
-        let nextSequence = (project.reports.map(\.localSequenceNumber).max() ?? 0) + 1
+        // Draft ordinal, not a report number: only the still-unnumbered reports
+        // count towards it, so it stays 1, 2, 3... and resets as they pick up
+        // their real server-assigned numbers. Counting *every* report (including
+        // synced, numbered ones) is what used to produce "DRAFT-3, DRAFT-4,
+        // DRAFT-5..." - a running count that looked exactly like the project
+        // numbering it was standing in for.
+        let nextSequence = (project.reports
+            .filter { $0.reportNumber == nil }
+            .map(\.localSequenceNumber)
+            .max() ?? 0) + 1
         let report = FieldReport(
             project: project,
             localSequenceNumber: nextSequence,

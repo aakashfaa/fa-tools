@@ -13,6 +13,7 @@ enum AppModelContainer {
             FieldReport.self,
             FieldReportItem.self,
             FieldReportItemPhoto.self,
+            FieldReportItemReference.self,
             ProjectFloorPlan.self,
         ])
         let configuration = ModelConfiguration(schema: schema, isStoredInMemoryOnly: false)

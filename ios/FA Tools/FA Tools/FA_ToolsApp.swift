@@ -21,6 +21,10 @@ struct FA_ToolsApp: App {
             RootView()
                 .modelContainer(modelContainer)
                 .tint(FAColor.accentOrange)
+                .scrollDismissesKeyboard(.interactively)
+                .onAppear {
+                    KeyboardDismissInstaller.installOnKeyWindow()
+                }
                 .task {
                     SyncService.shared.configure(modelContext: modelContainer.mainContext)
                 }

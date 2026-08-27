@@ -115,12 +115,31 @@ enum CellBorderStyle {
     }
 }
 
+/// Per-cell padding emitted as `<w:tcPr><w:tcMar>`. Declaring it explicitly
+/// matters because Word and Pages otherwise fall back to their own undeclared
+/// defaults, which differ between the two. The reference template
+/// (FAA_Field_Report_Template.docx) uses exactly two values - 80/100 twips on
+/// the line-item, general-notes and open-items tables and 90/110 on the
+/// metadata grid - and carries no `<w:tcMar>` at all on its solid colour bars,
+/// whose height comes from the row height alone.
+struct DocxCellMargins {
+    var verticalTwips: Int
+    var horizontalTwips: Int
+
+    static let standard = DocxCellMargins(verticalTwips: 80, horizontalTwips: 100)
+    static let metadataGrid = DocxCellMargins(verticalTwips: 90, horizontalTwips: 110)
+}
+
 struct DocxCellStyle {
     var widthTwips: Int
     var gridSpan: Int? = nil
     var fillColor: String? = nil
     var border: CellBorderStyle = .solid(color: DocxColor.borderGray)
-    var verticalAlignment: String? = nil // "center", "top"
+    var margins: DocxCellMargins? = .standard
+    /// Only the metadata grid's cells and the line-item photo cells are
+    /// vertically centered in the reference; everywhere else it leaves the
+    /// default (top), so this stays nil unless a caller opts in.
+    var verticalAlignment: String? = nil
 }
 
 enum DocxTableCell {
@@ -139,6 +158,14 @@ enum DocxTableCell {
         if let fill = style.fillColor {
             tcPr += "<w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"\(fill)\"/>"
         }
+        if let margins = style.margins {
+            tcPr += "<w:tcMar>" +
+                "<w:top w:w=\"\(margins.verticalTwips)\" w:type=\"dxa\"/>" +
+                "<w:left w:w=\"\(margins.horizontalTwips)\" w:type=\"dxa\"/>" +
+                "<w:bottom w:w=\"\(margins.verticalTwips)\" w:type=\"dxa\"/>" +
+                "<w:right w:w=\"\(margins.horizontalTwips)\" w:type=\"dxa\"/>" +
+                "</w:tcMar>"
+        }
         if let valign = style.verticalAlignment {
             tcPr += "<w:vAlign w:val=\"\(valign)\"/>"
         }
@@ -147,32 +174,61 @@ enum DocxTableCell {
 }
 
 enum DocxTableRow {
-    static func make(cellsXML: String, heightTwips: Int? = nil) -> String {
+    /// - Parameters:
+    ///   - cantSplit: keeps the row whole across a page break. The reference
+    ///     sets it on every line-item row, which is what stops a photo row from
+    ///     being sliced in half by pagination.
+    ///   - justification: row alignment. Centered to pair with `tblPr`'s own
+    ///     `<w:jc w:val="center"/>`, as the reference does on its centered
+    ///     tables. Pass nil for a table positioned with `tblInd` instead (the
+    ///     reference's open-items table has no `trPr` at all), since a centered
+    ///     row would otherwise fight the left indent.
+    static func make(
+        cellsXML: String,
+        heightTwips: Int? = nil,
+        cantSplit: Bool = false,
+        justification: String? = "center"
+    ) -> String {
+        // Child order follows the reference: cantSplit, trHeight, jc.
         var trPr = ""
+        if cantSplit { trPr += "<w:cantSplit/>" }
         if let heightTwips {
-            trPr = "<w:trPr><w:trHeight w:val=\"\(heightTwips)\" w:hRule=\"atLeast\"/></w:trPr>"
+            trPr += "<w:trHeight w:val=\"\(heightTwips)\" w:hRule=\"atLeast\"/>"
         }
-        return "<w:tr>\(trPr)\(cellsXML)</w:tr>"
+        if let justification { trPr += "<w:jc w:val=\"\(justification)\"/>" }
+        let trPrXML = trPr.isEmpty ? "" : "<w:trPr>\(trPr)</w:trPr>"
+        return "<w:tr>\(trPrXML)\(cellsXML)</w:tr>"
     }
 }
 
 enum DocxTable {
     static func make(gridColumnsTwips: [Int], rowsXML: String, indentTwips: Int? = nil) -> String {
-        let totalWidth = gridColumnsTwips.reduce(0, +)
         let gridXML = gridColumnsTwips.map { "<w:gridCol w:w=\"\($0)\"/>" }.joined()
-        var tblPr = "<w:tblW w:w=\"\(totalWidth)\" w:type=\"dxa\"/>"
+        // Matches the reference template's own tblPr exactly: `tblW type="auto"
+        // w="0"` (not a computed dxa total - the fixed-width behavior comes from
+        // tblLayout + tblGrid + each cell's own tcW, not from tblW), `jc="center"`,
+        // and `tblLook` fully specified. Declaring a large dxa tblW while ALSO
+        // relying on tblLayout=fixed is redundant at best; matching the
+        // known-correct reference byte-for-byte removes that as a variable.
+        var tblPr = "<w:tblW w:w=\"0\" w:type=\"auto\"/>"
         if let indentTwips {
             tblPr += "<w:tblInd w:w=\"\(indentTwips)\" w:type=\"dxa\"/>"
+        } else {
+            tblPr += "<w:jc w:val=\"center\"/>"
         }
         tblPr += "<w:tblLayout w:type=\"fixed\"/>"
+        tblPr += "<w:tblLook w:val=\"04A0\" w:firstRow=\"1\" w:lastRow=\"0\" w:firstColumn=\"1\" w:lastColumn=\"0\" w:noHBand=\"0\" w:noVBand=\"1\"/>"
         return "<w:tbl><w:tblPr>\(tblPr)</w:tblPr><w:tblGrid>\(gridXML)</w:tblGrid>\(rowsXML)</w:tbl>"
     }
 
     /// A single full-width cell filled with a solid color - used for the orange divider bars.
+    /// `margins: nil` matches the reference's own bar cells, which declare no
+    /// `<w:tcMar>`: any padding here would stack on top of `heightTwips` and
+    /// make the bar thicker than the reference's.
     static func solidBar(widthTwips: Int, color: String, heightTwips: Int = 260) -> String {
         let cell = DocxTableCell.make(
             contentXML: DocxParagraph.make(""),
-            style: DocxCellStyle(widthTwips: widthTwips, fillColor: color, border: .none)
+            style: DocxCellStyle(widthTwips: widthTwips, fillColor: color, border: .none, margins: nil)
         )
         let row = DocxTableRow.make(cellsXML: cell, heightTwips: heightTwips)
         return make(gridColumnsTwips: [widthTwips], rowsXML: row)

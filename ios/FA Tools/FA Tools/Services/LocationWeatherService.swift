@@ -39,6 +39,10 @@ final class LocationWeatherService: NSObject, CLLocationManagerDelegate {
 
     func fetchWeatherSummary() async -> String? {
         guard let location = lastLocation else { return nil }
+        // Skip the attempt entirely when there's no interface at all, rather
+        // than waiting out the request's own timeout - keeps the "never
+        // blocks report creation" contract fast, not just eventually true.
+        guard SyncService.shared.isOnline else { return nil }
         let lat = location.coordinate.latitude
         let lon = location.coordinate.longitude
         guard let url = URL(
@@ -46,7 +50,15 @@ final class LocationWeatherService: NSObject, CLLocationManagerDelegate {
         ) else { return nil }
 
         do {
-            let (data, _) = try await URLSession.shared.data(from: url)
+            // Short, explicit timeout: URLSession.shared's default
+            // (60s) would let a degraded-but-not-fully-offline connection
+            // (e.g. Wi-Fi joined but no internet) stall report creation for
+            // a long time despite the "never blocks" contract above. A dead
+            // interface (airplane mode) already fails near-instantly with
+            // its own error and isn't affected by this.
+            var request = URLRequest(url: url)
+            request.timeoutInterval = 5
+            let (data, _) = try await URLSession.shared.data(for: request)
             let decoded = try JSONDecoder().decode(OpenMeteoResponse.self, from: data)
             let temp = Int(decoded.current.temperature2m.rounded())
             let condition = Self.condition(forCode: decoded.current.weatherCode)

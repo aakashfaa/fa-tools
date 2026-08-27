@@ -6,6 +6,16 @@
 	objectVersion = 77;
 	objects = {
 
+/* Begin PBXBuildFile section */
+		5DD6C1903006A758007CBC80 /* Auth in Frameworks */ = {isa = PBXBuildFile; productRef = 5DD6C18F3006A758007CBC80 /* Auth */; };
+		5DD6C1923006A758007CBC80 /* Functions in Frameworks */ = {isa = PBXBuildFile; productRef = 5DD6C1913006A758007CBC80 /* Functions */; };
+		5DD6C1943006A758007CBC80 /* PostgREST in Frameworks */ = {isa = PBXBuildFile; productRef = 5DD6C1933006A758007CBC80 /* PostgREST */; };
+		5DD6C1963006A758007CBC80 /* Realtime in Frameworks */ = {isa = PBXBuildFile; productRef = 5DD6C1953006A758007CBC80 /* Realtime */; };
+		5DD6C1983006A758007CBC80 /* Storage in Frameworks */ = {isa = PBXBuildFile; productRef = 5DD6C1973006A758007CBC80 /* Storage */; };
+		5DD6C19A3006A758007CBC80 /* Supabase in Frameworks */ = {isa = PBXBuildFile; productRef = 5DD6C1993006A758007CBC80 /* Supabase */; };
+		5DD6C19D3006A78B007CBC80 /* ZIPFoundation in Frameworks */ = {isa = PBXBuildFile; productRef = 5DD6C19C3006A78B007CBC80 /* ZIPFoundation */; };
+/* End PBXBuildFile section */
+
 /* Begin PBXFileReference section */
 		5D060FB62FFFF302003A493B /* FA Tools.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = "FA Tools.app"; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
@@ -23,6 +33,13 @@
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				5DD6C1943006A758007CBC80 /* PostgREST in Frameworks */,
+				5DD6C1923006A758007CBC80 /* Functions in Frameworks */,
+				5DD6C19A3006A758007CBC80 /* Supabase in Frameworks */,
+				5DD6C1903006A758007CBC80 /* Auth in Frameworks */,
+				5DD6C1983006A758007CBC80 /* Storage in Frameworks */,
+				5DD6C1963006A758007CBC80 /* Realtime in Frameworks */,
+				5DD6C19D3006A78B007CBC80 /* ZIPFoundation in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -65,6 +82,13 @@
 			);
 			name = "FA Tools";
 			packageProductDependencies = (
+				5DD6C18F3006A758007CBC80 /* Auth */,
+				5DD6C1913006A758007CBC80 /* Functions */,
+				5DD6C1933006A758007CBC80 /* PostgREST */,
+				5DD6C1953006A758007CBC80 /* Realtime */,
+				5DD6C1973006A758007CBC80 /* Storage */,
+				5DD6C1993006A758007CBC80 /* Supabase */,
+				5DD6C19C3006A78B007CBC80 /* ZIPFoundation */,
 			);
 			productName = "FA Tools";
 			productReference = 5D060FB62FFFF302003A493B /* FA Tools.app */;
@@ -94,6 +118,10 @@
 			);
 			mainGroup = 5D060FAD2FFFF302003A493B;
 			minimizedProjectReferenceProxies = 1;
+			packageReferences = (
+				5DD6C18E3006A758007CBC80 /* XCRemoteSwiftPackageReference "supabase-swift" */,
+				5DD6C19B3006A78B007CBC80 /* XCRemoteSwiftPackageReference "ZIPFoundation" */,
+			);
 			preferredProjectObjectVersion = 77;
 			productRefGroup = 5D060FB72FFFF302003A493B /* Products */;
 			projectDirPath = "";
@@ -256,16 +284,18 @@
 				DEVELOPMENT_TEAM = RK8R946HCK;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_KEY_ITSAppUsesNonExemptEncryption = NO;
 				INFOPLIST_KEY_NSCameraUsageDescription = "FA Tools uses the camera to capture site photos for field reports.";
-				INFOPLIST_KEY_NSMicrophoneUsageDescription = "FA Tools uses the microphone to dictate field report notes.";
-				INFOPLIST_KEY_NSSpeechRecognitionUsageDescription = "FA Tools transcribes your dictation on-device to fill in field report text.";
 				INFOPLIST_KEY_NSLocationWhenInUseUsageDescription = "FA Tools uses your location to record where a field report was taken and to look up local weather.";
+				INFOPLIST_KEY_NSMicrophoneUsageDescription = "FA Tools uses the microphone to dictate field report notes.";
+				INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription = "FA Tools saves field report photos to your photo library when you choose to.";
+				INFOPLIST_KEY_NSSpeechRecognitionUsageDescription = "FA Tools transcribes your dictation on-device to fill in field report text.";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+				INFOPLIST_KEY_UISupportedInterfaceOrientations = UIInterfaceOrientationPortrait;
+				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad = "UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown";
 				INFOPLIST_KEY_UIUserInterfaceStyle = Light;
-				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad = "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
-				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
@@ -293,16 +323,18 @@
 				DEVELOPMENT_TEAM = RK8R946HCK;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_KEY_ITSAppUsesNonExemptEncryption = NO;
 				INFOPLIST_KEY_NSCameraUsageDescription = "FA Tools uses the camera to capture site photos for field reports.";
-				INFOPLIST_KEY_NSMicrophoneUsageDescription = "FA Tools uses the microphone to dictate field report notes.";
-				INFOPLIST_KEY_NSSpeechRecognitionUsageDescription = "FA Tools transcribes your dictation on-device to fill in field report text.";
 				INFOPLIST_KEY_NSLocationWhenInUseUsageDescription = "FA Tools uses your location to record where a field report was taken and to look up local weather.";
+				INFOPLIST_KEY_NSMicrophoneUsageDescription = "FA Tools uses the microphone to dictate field report notes.";
+				INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription = "FA Tools saves field report photos to your photo library when you choose to.";
+				INFOPLIST_KEY_NSSpeechRecognitionUsageDescription = "FA Tools transcribes your dictation on-device to fill in field report text.";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+				INFOPLIST_KEY_UISupportedInterfaceOrientations = UIInterfaceOrientationPortrait;
+				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad = "UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown";
 				INFOPLIST_KEY_UIUserInterfaceStyle = Light;
-				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad = "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
-				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
@@ -342,6 +374,63 @@
 			defaultConfigurationName = Release;
 		};
 /* End XCConfigurationList section */
+
+/* Begin XCRemoteSwiftPackageReference section */
+		5DD6C18E3006A758007CBC80 /* XCRemoteSwiftPackageReference "supabase-swift" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/supabase/supabase-swift";
+			requirement = {
+				kind = upToNextMajorVersion;
+				minimumVersion = 2.5.1;
+			};
+		};
+		5DD6C19B3006A78B007CBC80 /* XCRemoteSwiftPackageReference "ZIPFoundation" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/weichsel/ZIPFoundation";
+			requirement = {
+				kind = upToNextMajorVersion;
+				minimumVersion = 0.9.20;
+			};
+		};
+/* End XCRemoteSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		5DD6C18F3006A758007CBC80 /* Auth */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 5DD6C18E3006A758007CBC80 /* XCRemoteSwiftPackageReference "supabase-swift" */;
+			productName = Auth;
+		};
+		5DD6C1913006A758007CBC80 /* Functions */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 5DD6C18E3006A758007CBC80 /* XCRemoteSwiftPackageReference "supabase-swift" */;
+			productName = Functions;
+		};
+		5DD6C1933006A758007CBC80 /* PostgREST */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 5DD6C18E3006A758007CBC80 /* XCRemoteSwiftPackageReference "supabase-swift" */;
+			productName = PostgREST;
+		};
+		5DD6C1953006A758007CBC80 /* Realtime */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 5DD6C18E3006A758007CBC80 /* XCRemoteSwiftPackageReference "supabase-swift" */;
+			productName = Realtime;
+		};
+		5DD6C1973006A758007CBC80 /* Storage */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 5DD6C18E3006A758007CBC80 /* XCRemoteSwiftPackageReference "supabase-swift" */;
+			productName = Storage;
+		};
+		5DD6C1993006A758007CBC80 /* Supabase */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 5DD6C18E3006A758007CBC80 /* XCRemoteSwiftPackageReference "supabase-swift" */;
+			productName = Supabase;
+		};
+		5DD6C19C3006A78B007CBC80 /* ZIPFoundation */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 5DD6C19B3006A78B007CBC80 /* XCRemoteSwiftPackageReference "ZIPFoundation" */;
+			productName = ZIPFoundation;
+		};
+/* End XCSwiftPackageProductDependency section */
 	};
 	rootObject = 5D060FAE2FFFF302003A493B /* Project object */;
 }

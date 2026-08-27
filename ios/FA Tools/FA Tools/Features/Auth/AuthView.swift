@@ -67,7 +67,6 @@ struct AuthView: View {
             .padding(.top, 80)
         }
         .background(FAColor.appBackground.ignoresSafeArea())
-        .scrollDismissesKeyboard(.interactively)
     }
 
     private var header: some View {

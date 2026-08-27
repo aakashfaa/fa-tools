@@ -14,6 +14,7 @@
 
 import Foundation
 import UIKit
+import Supabase
 import ZIPFoundation
 
 enum DocxTemplateBuilder {
@@ -70,6 +71,10 @@ enum DocxTemplateBuilder {
             with: path,
             type: .file,
             uncompressedSize: Int64(data.count),
+            // ZIPFoundation 0.9.20 defaults this to .none, which stored the XML
+            // parts (and, before the photo downsampling above, the photos too)
+            // completely uncompressed.
+            compressionMethod: .deflate,
             bufferSize: 65536,
             provider: { position, size in
                 data.subdata(in: Data.Index(position)..<Int(position) + size)
@@ -113,21 +118,46 @@ private final class DocxBodyBuilder {
         var xml = ""
         xml += titleBlock(report: report)
         xml += metadataGrid(report: report)
-        if let notes = report.generalNotes, !notes.isEmpty {
+        // Identical condition to ReportPreviewView's general-notes section: the
+        // per-report include switch suppresses the block on both surfaces
+        // without touching the stored text.
+        if report.includeGeneralNotes, let notes = report.generalNotes, !notes.isEmpty {
             xml += generalNotesBlock(notes)
         }
         xml += DocxTable.solidBar(widthTwips: DocxLayout.metaGridColumns.reduce(0, +), color: DocxColor.accentOrange)
         xml += DocxParagraph.make("")
 
+        // Identical logic to ReportPreviewView's level-heading insertion (see
+        // its comment for the full rationale): a heading bar precedes the
+        // first item of each level, in the items' existing order, and an item
+        // with no `levelName` gets its own "UNASSIGNED" heading only when it
+        // follows a real level, and only once some real level heading has
+        // already printed.
+        var previousLevelName: String?? = nil
+        var hasEmittedLevelHeading = false
         for item in report.sortedItems {
+            if report.includeFloorReferences {
+                if let headingText = levelHeadingText(
+                    for: item.levelName,
+                    previousLevelName: previousLevelName,
+                    hasEmittedLevelHeading: hasEmittedLevelHeading
+                ) {
+                    xml += levelHeadingBlock(headingText)
+                    if item.levelName != nil { hasEmittedLevelHeading = true }
+                }
+                previousLevelName = item.levelName
+            }
             xml += await itemBlock(item: item, reportDisplayNumber: report.displayNumber)
             xml += DocxParagraph.make("", spacingAfterTwips: 80)
         }
 
-        let openItems = report.openItemsFromPriorVisits
+        // Same row source and same gating as ReportPreviewView.openItemsSection:
+        // items still open on a prior report merged with items cited into this
+        // report via `itemReferences`, each numbered against its own report.
+        let openItems = report.openAndReferencedItems
         if !openItems.isEmpty {
             xml += DocxTable.solidBar(widthTwips: DocxLayout.metaGridColumns.reduce(0, +), color: DocxColor.accentOrange)
-            xml += openItemsHeading()
+            xml += openItemsHeading(report.openAndReferencedItemsHeading)
             xml += openItemsTable(items: openItems)
         }
 
@@ -170,23 +200,35 @@ private final class DocxBodyBuilder {
         return table + DocxParagraph.make("", spacingAfterTwips: 120)
     }
 
+    /// The metadata grid is the one table the reference pads at 90/110 twips
+    /// and vertically centers, so its cells don't take the shared defaults.
+    private func metaCellStyle(widthTwips: Int, isLabel: Bool, gridSpan: Int? = nil) -> DocxCellStyle {
+        DocxCellStyle(
+            widthTwips: widthTwips,
+            gridSpan: gridSpan,
+            fillColor: isLabel ? DocxColor.lightGrayFill : nil,
+            margins: .metadataGrid,
+            verticalAlignment: "center"
+        )
+    }
+
     private func metaRow(_ label1: String, _ value1: String, _ label2: String, _ value2: String) -> String {
         let cols = DocxLayout.metaGridColumns
         let c1 = DocxTableCell.make(
             contentXML: DocxParagraph.simpleText(label1, style: metaLabelStyle),
-            style: DocxCellStyle(widthTwips: cols[0], fillColor: DocxColor.lightGrayFill)
+            style: metaCellStyle(widthTwips: cols[0], isLabel: true)
         )
         let c2 = DocxTableCell.make(
             contentXML: DocxParagraph.simpleText(value1, style: metaValueStyle),
-            style: DocxCellStyle(widthTwips: cols[1])
+            style: metaCellStyle(widthTwips: cols[1], isLabel: false)
         )
         let c3 = DocxTableCell.make(
             contentXML: DocxParagraph.simpleText(label2, style: metaLabelStyle),
-            style: DocxCellStyle(widthTwips: cols[2], fillColor: DocxColor.lightGrayFill)
+            style: metaCellStyle(widthTwips: cols[2], isLabel: true)
         )
         let c4 = DocxTableCell.make(
             contentXML: DocxParagraph.simpleText(value2, style: metaValueStyle),
-            style: DocxCellStyle(widthTwips: cols[3])
+            style: metaCellStyle(widthTwips: cols[3], isLabel: false)
         )
         return DocxTableRow.make(cellsXML: c1 + c2 + c3 + c4)
     }
@@ -196,11 +238,11 @@ private final class DocxBodyBuilder {
         let valueWidth = cols[1] + cols[2] + cols[3]
         let c1 = DocxTableCell.make(
             contentXML: DocxParagraph.simpleText("COPIES", style: metaLabelStyle),
-            style: DocxCellStyle(widthTwips: cols[0], fillColor: DocxColor.lightGrayFill)
+            style: metaCellStyle(widthTwips: cols[0], isLabel: true)
         )
         let c2 = DocxTableCell.make(
             contentXML: DocxParagraph.simpleText(value, style: metaValueStyle),
-            style: DocxCellStyle(widthTwips: valueWidth, gridSpan: 3)
+            style: metaCellStyle(widthTwips: valueWidth, isLabel: false, gridSpan: 3)
         )
         return DocxTableRow.make(cellsXML: c1 + c2)
     }
@@ -212,7 +254,10 @@ private final class DocxBodyBuilder {
                 "GENERAL NOTES",
                 style: RunStyle(font: DocxFont.arial, sizeHalfPoints: DocxFont.barLabelSize, color: DocxColor.white, bold: true)
             ),
-            style: DocxCellStyle(widthTwips: width, fillColor: DocxColor.navy, border: .none)
+            // Bordered like the body cell below it, as the reference's own
+            // navy header cell is, so the two rows read as one boxed block
+            // instead of a floating bar over a bordered body.
+            style: DocxCellStyle(widthTwips: width, fillColor: DocxColor.navy)
         )
         let bodyCell = DocxTableCell.make(
             contentXML: DocxParagraph.simpleText(
@@ -228,9 +273,43 @@ private final class DocxBodyBuilder {
         return table + DocxParagraph.make("", spacingAfterTwips: 120)
     }
 
+    /// A floor/level heading bar, styled identically to `generalNotesBlock`'s
+    /// navy bar (a one-column table so it prints full-width and boxed the
+    /// same way), inserted ahead of the first item of each level. Also used
+    /// for the synthetic "UNASSIGNED" heading - see `levelHeadingText`.
+    private func levelHeadingBlock(_ levelName: String) -> String {
+        let width = DocxLayout.metaGridColumns.reduce(0, +)
+        let barCell = DocxTableCell.make(
+            contentXML: DocxParagraph.simpleText(
+                levelName.uppercased(),
+                style: RunStyle(font: DocxFont.arial, sizeHalfPoints: DocxFont.barLabelSize, color: DocxColor.white, bold: true)
+            ),
+            style: DocxCellStyle(widthTwips: width, fillColor: DocxColor.navy)
+        )
+        let table = DocxTable.make(gridColumnsTwips: [width], rowsXML: DocxTableRow.make(cellsXML: barCell))
+        return table + DocxParagraph.make("", spacingAfterTwips: 80)
+    }
+
+    /// Decides what heading text, if any, should precede an item with this
+    /// `levelName`, given the previous item's level and whether a real level
+    /// heading has already printed in this report. Identical logic to
+    /// ReportPreviewView's copy: transitioning into a real level always
+    /// headings; transitioning from a real level into "no floor" closes that
+    /// section with an "UNASSIGNED" heading, but only once some real level
+    /// has already opened one.
+    private func levelHeadingText(for levelName: String?, previousLevelName: String??, hasEmittedLevelHeading: Bool) -> String? {
+        guard previousLevelName == nil || previousLevelName! != levelName else { return nil }
+        if let levelName { return levelName }
+        return hasEmittedLevelHeading ? "UNASSIGNED" : nil
+    }
+
     private func itemBlock(item: FieldReportItem, reportDisplayNumber: String) async -> String {
         let cols = DocxLayout.itemGridColumns
-        let mergedWidth = DocxLayout.itemGridMergedWidth
+        // Rows 2 and 3 merge the four grid columns into the 20/80 location +
+        // description split; row 1 merges them differently (see DocxSpec).
+        let locationWidth = DocxLayout.itemLocationColumnWidth
+        let descriptionWidth = DocxLayout.itemDescriptionColumnWidth
+        let fullWidth = DocxLayout.itemGridTotalWidth
 
         let itemLabelCell = DocxTableCell.make(
             contentXML: DocxParagraph.simpleText(
@@ -244,57 +323,122 @@ private final class DocxBodyBuilder {
                 item.displayNumber(reportDisplayNumber: reportDisplayNumber),
                 style: RunStyle(font: DocxFont.arial, sizeHalfPoints: DocxFont.itemNumberTitleSize, color: DocxColor.navy, bold: true)
             ),
-            style: DocxCellStyle(widthTwips: cols[1], fillColor: DocxColor.lightGrayFill)
+            style: DocxCellStyle(widthTwips: cols[1] + cols[2], gridSpan: 2, fillColor: DocxColor.lightGrayFill)
         )
         let titleCell = DocxTableCell.make(
             contentXML: DocxParagraph.simpleText(
                 item.title,
                 style: RunStyle(font: DocxFont.arial, sizeHalfPoints: DocxFont.itemNumberTitleSize, color: DocxColor.navy, bold: true)
             ),
-            style: DocxCellStyle(widthTwips: cols[2], fillColor: DocxColor.lightGrayFill)
+            style: DocxCellStyle(widthTwips: cols[3], fillColor: DocxColor.lightGrayFill)
         )
-        let row1 = DocxTableRow.make(cellsXML: itemLabelCell + numberCell + titleCell)
+        let row1 = DocxTableRow.make(cellsXML: itemLabelCell + numberCell + titleCell, cantSplit: true)
 
-        let locationCell = DocxTableCell.make(
-            contentXML: DocxParagraph.simpleText(
-                item.locationDetail ?? "",
-                style: RunStyle(font: DocxFont.arial, sizeHalfPoints: DocxFont.smallLabelSize, color: DocxColor.midGray, bold: true)
-            ),
-            style: DocxCellStyle(widthTwips: mergedWidth, gridSpan: 2)
-        )
-        let descriptionCell = DocxTableCell.make(
-            contentXML: DocxParagraph.simpleText(
-                item.itemDescription ?? "",
-                style: RunStyle(font: DocxFont.arial, sizeHalfPoints: DocxFont.bodyTextSize, color: DocxColor.navy)
-            ),
-            style: DocxCellStyle(widthTwips: cols[2])
-        )
-        let row2 = DocxTableRow.make(cellsXML: locationCell + descriptionCell)
+        // One decision for rows 2 and 3, taken from the property
+        // ReportPreviewView reads too (FieldReportItem.showsLocationColumn -
+        // see it for what "has a map" means and why). Deliberately shared
+        // rather than re-derived per row: two independent gates could disagree
+        // and print one row two-column over another full-width.
+        let showsLocationColumn = item.showsLocationColumn
 
-        let locationPhotosXML = await photoCellParagraph(
-            photos: item.photos(in: .location),
-            maxWidthEMU: EMU.fromTwips((mergedWidth - 300) / 2),
-            placeholder: "[Insert site photo]"
-        )
-        let descriptionPhotosXML = await photoCellParagraph(
-            photos: item.photos(in: .description),
-            maxWidthEMU: EMU.fromTwips((cols[2] - 300) / 2),
-            placeholder: "[Insert site photo / detail photo]"
-        )
-        let locationPhotoCell = DocxTableCell.make(
-            contentXML: locationPhotosXML,
-            style: DocxCellStyle(widthTwips: mergedWidth, gridSpan: 2, fillColor: DocxColor.nearWhiteFill, border: .dashed(color: DocxColor.dashedBorderGray))
-        )
-        let descriptionPhotoCell = DocxTableCell.make(
-            contentXML: descriptionPhotosXML,
-            style: DocxCellStyle(widthTwips: cols[2], fillColor: DocxColor.nearWhiteFill, border: .dashed(color: DocxColor.dashedBorderGray))
-        )
-        let row3 = DocxTableRow.make(cellsXML: locationPhotoCell + descriptionPhotoCell)
+        // Blank means blank on both surfaces: an unfilled location note or
+        // description prints as an empty cell, never a placeholder dash (which
+        // read as "not applicable" rather than "not filled in yet"), and a row
+        // with nothing at all in it isn't printed.
+        let locationText = item.locationDetail?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let descriptionText = item.itemDescription?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+
+        let descriptionTextStyle = RunStyle(font: DocxFont.arial, sizeHalfPoints: DocxFont.bodyTextSize, color: DocxColor.navy)
+        var row2 = ""
+        if !locationText.isEmpty || !descriptionText.isEmpty {
+            if showsLocationColumn {
+                let locationCell = DocxTableCell.make(
+                    contentXML: DocxParagraph.simpleText(
+                        locationText,
+                        style: RunStyle(font: DocxFont.arial, sizeHalfPoints: DocxFont.smallLabelSize, color: DocxColor.midGray, bold: true)
+                    ),
+                    style: DocxCellStyle(widthTwips: locationWidth, gridSpan: 2)
+                )
+                let descriptionCell = DocxTableCell.make(
+                    contentXML: DocxParagraph.simpleText(descriptionText, style: descriptionTextStyle),
+                    style: DocxCellStyle(widthTwips: descriptionWidth, gridSpan: 2)
+                )
+                row2 = DocxTableRow.make(cellsXML: locationCell + descriptionCell, cantSplit: true)
+            } else {
+                let descriptionCell = DocxTableCell.make(
+                    contentXML: DocxParagraph.simpleText(descriptionText, style: descriptionTextStyle),
+                    style: DocxCellStyle(widthTwips: fullWidth, gridSpan: 4)
+                )
+                row2 = DocxTableRow.make(cellsXML: descriptionCell, cantSplit: true)
+            }
+        }
+
+        let row3: String
+        if showsLocationColumn {
+            let locationPhotosXML = await photoCellParagraph(
+                photos: item.photos(in: .location),
+                availableWidthTwips: locationWidth,
+                placeholder: "[Insert site photo]"
+            )
+            let descriptionPhotosXML = await photoCellParagraph(
+                photos: item.photos(in: .description),
+                availableWidthTwips: descriptionWidth,
+                placeholder: "[Insert site photo / detail photo]"
+            )
+            let locationPhotoCell = DocxTableCell.make(
+                contentXML: locationPhotosXML,
+                style: DocxCellStyle(
+                    widthTwips: locationWidth,
+                    gridSpan: 2,
+                    fillColor: DocxColor.nearWhiteFill,
+                    border: .dashed(color: DocxColor.dashedBorderGray),
+                    verticalAlignment: "center"
+                )
+            )
+            let descriptionPhotoCell = DocxTableCell.make(
+                contentXML: descriptionPhotosXML,
+                style: DocxCellStyle(
+                    widthTwips: descriptionWidth,
+                    gridSpan: 2,
+                    fillColor: DocxColor.nearWhiteFill,
+                    border: .dashed(color: DocxColor.dashedBorderGray),
+                    verticalAlignment: "center"
+                )
+            )
+            row3 = DocxTableRow.make(cellsXML: locationPhotoCell + descriptionPhotoCell, cantSplit: true)
+        } else {
+            // Nothing to say about this item's location - drop the column
+            // entirely rather than showing a dashed placeholder that nothing
+            // could ever fill; the description photo(s) take the full row width.
+            let descriptionPhotosXML = await photoCellParagraph(
+                photos: item.photos(in: .description),
+                availableWidthTwips: fullWidth,
+                placeholder: "[Insert site photo / detail photo]"
+            )
+            let descriptionPhotoCell = DocxTableCell.make(
+                contentXML: descriptionPhotosXML,
+                style: DocxCellStyle(
+                    widthTwips: fullWidth,
+                    gridSpan: 4,
+                    fillColor: DocxColor.nearWhiteFill,
+                    border: .dashed(color: DocxColor.dashedBorderGray),
+                    verticalAlignment: "center"
+                )
+            )
+            row3 = DocxTableRow.make(cellsXML: descriptionPhotoCell, cantSplit: true)
+        }
 
         return DocxTable.make(gridColumnsTwips: cols, rowsXML: row1 + row2 + row3)
     }
 
-    private func photoCellParagraph(photos: [FieldReportItemPhoto], maxWidthEMU: Int, placeholder: String) async -> String {
+    /// `availableWidthTwips` is the FULL cell width, not a pre-halved value - a
+    /// single photo gets the whole row rather than being stuck at half width
+    /// forever (the previous hardcoded `/2` made a lone photo print small no
+    /// matter what). Two photos share the row at half each; three or more
+    /// still divide by 2, so the extras wrap onto their own row within the
+    /// same cell - Word/Pages wrap inline drawings automatically once a line's
+    /// images exceed its width, so "stack if multiple" falls out for free.
+    private func photoCellParagraph(photos: [FieldReportItemPhoto], availableWidthTwips: Int, placeholder: String) async -> String {
         guard !photos.isEmpty else {
             return DocxParagraph.simpleText(
                 placeholder,
@@ -302,19 +446,25 @@ private final class DocxBodyBuilder {
                 alignment: "center"
             )
         }
+        let perImageDivisor = min(photos.count, 2)
+        let maxWidthEMU = EMU.fromTwips((availableWidthTwips - 300) / perImageDivisor)
         var runsXML = ""
         for photo in photos {
             guard let data = await imageData(for: photo) else { continue }
-            let pixelSize = UIImage(data: data)?.size ?? CGSize(width: 4, height: 3)
-            let relID = images.addImage(data: data, fileExtension: "jpg")
+            // Full-res originals (up to ~6MB each) are never embedded as-is - a
+            // 30-photo report would otherwise be ~100MB. Printed width never
+            // exceeds ~1380px at 200dpi, so this is lossless in practice.
+            let exportData = PhotoStorageService.downsampledJPEG(data: data, maxPixel: 1400, quality: 0.65) ?? data
+            let pixelSize = UIImage(data: exportData)?.size ?? CGSize(width: 4, height: 3)
+            let relID = images.addImage(data: exportData, fileExtension: "jpg")
             runsXML += DocxImage.inlineDrawing(relID: relID, pixelSize: pixelSize, maxWidthEMU: maxWidthEMU, docPrID: docPrCounter.next())
         }
         return DocxParagraph.make(runsXML)
     }
 
-    private func openItemsHeading() -> String {
+    private func openItemsHeading(_ text: String) -> String {
         DocxParagraph.simpleText(
-            "Open Items from Prior Site Visits",
+            text,
             style: RunStyle(font: DocxFont.montserrat, sizeHalfPoints: DocxFont.openItemsHeadingSize, color: DocxColor.navy, bold: true),
             alignment: nil
         ) + DocxParagraph.make("", spacingAfterTwips: 80)
@@ -333,12 +483,15 @@ private final class DocxBodyBuilder {
             contentXML: DocxParagraph.make(""),
             style: DocxCellStyle(widthTwips: cols[1], fillColor: DocxColor.navy, border: .solid(color: DocxColor.borderGray))
         )
-        var rows = DocxTableRow.make(cellsXML: headerCell1 + headerCell2)
+        var rows = DocxTableRow.make(cellsXML: headerCell1 + headerCell2, justification: nil)
 
         let labelStyle = RunStyle(font: DocxFont.arial, sizeHalfPoints: DocxFont.openItemsRowSize, color: DocxColor.midGray)
         for item in items {
-            let originReportNumber = item.report?.displayNumber ?? "\u{2014}"
-            let refText = "\(originReportNumber)-\(item.itemNumber.map { String(format: "%02d", $0) } ?? "--")\n\(DisplayDate.short(item.createdAt))"
+            // Numbered against the item's OWN report, never the report being
+            // exported - identical call to ReportPreviewView's, so a cited 003-05
+            // prints as 003-05 in both surfaces.
+            let originNumber = item.displayNumber(reportDisplayNumber: item.report?.displayNumber ?? "\u{2014}")
+            let refText = "\(originNumber)\n\(DisplayDate.short(item.createdAt))"
             let detail = item.itemDescription?.isEmpty == false ? item.itemDescription! : item.title
 
             let c1 = DocxTableCell.make(
@@ -349,7 +502,7 @@ private final class DocxBodyBuilder {
                 contentXML: DocxParagraph.simpleText(detail, style: labelStyle),
                 style: DocxCellStyle(widthTwips: cols[1], border: .solid(color: DocxColor.borderGray))
             )
-            rows += DocxTableRow.make(cellsXML: c1 + c2)
+            rows += DocxTableRow.make(cellsXML: c1 + c2, justification: nil)
         }
 
         return DocxTable.make(gridColumnsTwips: cols, rowsXML: rows, indentTwips: 280)

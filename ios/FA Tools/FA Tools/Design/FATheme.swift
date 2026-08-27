@@ -7,6 +7,7 @@
 //
 
 import SwiftUI
+import UIKit
 
 extension Color {
     init(hex: UInt32) {
@@ -65,7 +66,7 @@ enum FAFont {
         guard let base = UIFont(name: montserratFamily, size: size) else {
             return .systemFont(ofSize: size, weight: .regular)
         }
-        let variationAttribute = NSAttributedString.Key(rawValue: "NSCTFontVariationAttribute")
+        let variationAttribute = UIFontDescriptor.AttributeName(rawValue: "NSCTFontVariationAttribute")
         let descriptor = base.fontDescriptor.addingAttributes([
             variationAttribute: [wghtAxisTag: weight.rawValue]
         ])

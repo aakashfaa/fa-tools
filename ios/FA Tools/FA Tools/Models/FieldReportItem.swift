@@ -41,12 +41,39 @@ final class FieldReportItem {
         set { statusRaw = newValue?.rawValue }
     }
 
-    /// "{report#}-NN" as shown on the printed report; provisional until synced.
+    /// "{report#}-NN" as shown on the printed report.
+    ///
+    /// NN is *positional*: this item's 1-based place in its own report's
+    /// `sortedItems`. Dragging items into a new order therefore renumbers what
+    /// is printed, so an export can never again list items in the on-screen
+    /// order under their original creation-order numbers.
+    ///
+    /// `itemNumber` is deliberately not read here. It stays exactly what it has
+    /// always been - the server-allocated key SyncService uses to decide INSERT
+    /// vs UPDATE (and to gate photo upload) - it simply is no longer a *display*
+    /// value.
+    ///
+    /// `reportDisplayNumber` is passed in rather than read off `report` because
+    /// an item cited by a later report prints against its ORIGIN report's number
+    /// (see DocxTemplateBuilder / ReportPreviewView, which pass
+    /// `item.report?.displayNumber`). The position half always comes from the
+    /// item's own report, so a cited 003-05 keeps reading 003-05.
     func displayNumber(reportDisplayNumber: String) -> String {
-        if let itemNumber {
-            return "\(reportDisplayNumber)-\(String(format: "%02d", itemNumber))"
+        if let positionInReport {
+            return "\(reportDisplayNumber)-\(String(format: "%02d", positionInReport))"
         }
         return "\(reportDisplayNumber)-#\(localSequenceNumber)"
+    }
+
+    /// 1-based position in the owning report's ordering, or nil when there is no
+    /// owning report (or, impossibly, this item isn't in its own report's list) -
+    /// in which case `displayNumber` falls back to the provisional local form
+    /// rather than printing a wrong number. `sortedItems` owns the comparator;
+    /// identity is by `id`, never object equality.
+    private var positionInReport: Int? {
+        guard let report else { return nil }
+        guard let index = report.sortedItems.firstIndex(where: { $0.id == id }) else { return nil }
+        return index + 1
     }
 
     func photos(in slot: PhotoSlot) -> [FieldReportItemPhoto] {

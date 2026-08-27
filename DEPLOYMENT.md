@@ -27,7 +27,7 @@ Everything up to this point was written on Windows with no Xcode available, so *
 Work through `ios/SETUP.md` section 6 (suggested first test pass) and `ios/DEPLOYMENT.md`... actually just `ios/SETUP.md` — it has the full checklist: sign up, create a project, capture a multi-photo line item with dictation, flag/import an open item, calibrate a floor plan and place a pin, export/preview the `.docx` and compare it against `reference/Template page 1.png` / `reference/Template page 2.png`, try both email paths, and — importantly — an Airplane Mode pass to confirm the offline-first design actually holds up, followed by reconnecting and confirming `SyncService` pushes everything up and "DRAFT" numbers get replaced with real ones.
 
 **Backend verification:**
-- Run `supabase link --project-ref gfopaidnirrtyvfmgqwi` (requires the [Supabase CLI](https://supabase.com/docs/guides/cli)) inside the repo. `supabase migration list` should show all 7 migrations in `supabase/migrations/` as already applied remotely — they were applied live during development via MCP, and the local files were written afterward to match exactly, so you should **not** need to (and shouldn't) run `supabase db push`. If `migration list` shows any as un-applied, stop and figure out why before pushing — that'd mean the local files don't actually match what's live.
+- Run `supabase link --project-ref gfopaidnirrtyvfmgqwi` (requires the [Supabase CLI](https://supabase.com/docs/guides/cli)) inside the repo. `supabase migration list` should show all 8 migrations in `supabase/migrations/` as already applied remotely — they were applied live via MCP to this project, and the local files were written afterward to match exactly, so you should **not** need to (and shouldn't) run `supabase db push`. If `migration list` shows any as un-applied, stop and figure out why before pushing — that'd mean the local files don't actually match what's live.
 - The email-send Edge Function is deployed and live, but won't deliver anywhere until you set its secret:
   ```
   supabase secrets set RESEND_API_KEY=<your Resend API key>
@@ -35,9 +35,21 @@ Work through `ios/SETUP.md` section 6 (suggested first test pass) and `ios/DEPLO
   ```
   (Second one only works once you've verified a sending domain in Resend; until then it falls back to a sandbox address that only delivers to the Resend account owner.)
 
-## Phase 3 — App icon (blocks App Store / TestFlight, not local builds)
+## Phase 3 — App icon ✅ done
 
-`Assets.xcassets/AppIcon.appiconset` currently has no actual icon image — just the empty catalog entry Xcode's template generates. You can build and run on a device without one, but **Xcode will refuse to archive for TestFlight/App Store distribution without a 1024×1024 App Store icon at minimum**. Get a real FAA-branded icon designed (orange/navy, matching the app's palette in `Design/FATheme.swift`) before you get to Phase 5.
+`Assets.xcassets/AppIcon.appiconset/AppIcon-1024.png` is the FAA mark (white "FA" on brand orange `#F47324`), generated from `FA Tools Logo.png` at the repo root. It's a single 1024×1024 opaque RGB image — no alpha, which the App Store requires — and iOS derives every other size from it, plus the dark and tinted home-screen variants.
+
+To regenerate after a logo change, replace `FA Tools Logo.png` and re-run the flatten-and-resize (the source has a 1px semi-transparent top row, so it must be composited onto the orange background rather than just resized):
+
+```python
+from PIL import Image
+src = Image.open('FA Tools Logo.png').convert('RGBA')
+flat = Image.new('RGB', src.size, (244, 115, 36))
+flat.paste(src, (0, 0), src)
+flat.resize((1024, 1024), Image.LANCZOS).save(
+    'ios/FA Tools/FA Tools/Assets.xcassets/AppIcon.appiconset/AppIcon-1024.png',
+    'PNG', optimize=True)
+```
 
 ## Phase 4 — TestFlight
 
@@ -52,6 +64,32 @@ This is almost certainly the right distribution mechanism for this app, possibly
 4. **Export compliance.** You'll be asked whether the app uses encryption beyond what's exempt. Standard HTTPS/TLS (which is all this app uses — Supabase over HTTPS) is exempt; answer accordingly (Xcode/App Store Connect walks you through the exact question).
 
 5. **Internal testing** (recommended starting point): TestFlight → your app → Internal Testing → add testers by Apple ID email — anyone on your App Store Connect team, up to 100 people. **No App Review needed**, testers get the build within minutes of it finishing processing. This is almost certainly all you need for a firm's own field employees.
+
+### Doing it from the command line instead
+
+`ios/scripts/testflight.sh` does steps 2–3 in one shot — archive, export, validate, upload — using the shared `FA Tools` scheme and `ios/ExportOptions.plist`. It stamps `CURRENT_PROJECT_VERSION` with the current Unix timestamp so every upload gets a build number higher than the last without tracking state in the repo.
+
+```
+./ios/scripts/testflight.sh --no-upload   # archive + export the .ipa, stop there
+./ios/scripts/testflight.sh               # …and push it to TestFlight
+BUILD=42 ./ios/scripts/testflight.sh      # pin an explicit build number
+```
+
+The upload step needs App Store Connect credentials in the environment. Preferred is an API key (App Store Connect → Users and Access → Integrations → App Store Connect API → **+**, role Developer or higher; save the `.p8` to `~/.appstoreconnect/private_keys/`, it can only be downloaded once):
+
+```
+export ASC_KEY_ID=XXXXXXXXXX
+export ASC_ISSUER_ID=xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx
+```
+
+Or an Apple ID plus an [app-specific password](https://appleid.apple.com) (Sign-In and Security → App-Specific Passwords):
+
+```
+export ASC_APPLE_ID=info@faainc.com
+export ASC_APP_PASSWORD=xxxx-xxxx-xxxx-xxxx
+```
+
+Note that step 4 (export compliance) no longer prompts — `INFOPLIST_KEY_ITSAppUsesNonExemptEncryption = NO` is set in the project, which declares the exemption for every build automatically. This is the correct answer for this app: it only uses standard HTTPS/TLS (Supabase).
 
 6. **External testing** (only if you need testers outside your Developer team, e.g. non-technical FAA staff who aren't on the account): TestFlight → External Testing → create a group, add testers by email (up to 10,000), submit for **Beta App Review** — much lighter than full App Review, typically approved within 24-48 hours. You'll need a short "What to Test" note and, if the app requires login (it does), test account credentials in the review notes so Apple's reviewer can actually get past sign-in.
 

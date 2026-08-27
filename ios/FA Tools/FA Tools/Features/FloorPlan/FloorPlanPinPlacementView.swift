@@ -2,21 +2,34 @@
 //  FloorPlanPinPlacementView.swift
 //  FA Tools
 //
-//  Per-photo floor plan pin placement. If the photo has a GPS fix and its
-//  level's floor plan is calibrated, FloorPlanGeoreferencingService suggests
-//  a starting pin the user can drag to correct; otherwise the user places it
-//  manually with a tap. Indoor GPS is only ever an assist (5-20m accuracy,
-//  no floor signal) - manual placement/adjustment is always the source of
-//  truth that gets saved.
+//  Placing a pin on the floor plan IS how a line item gets its location
+//  reference. The user taps (or drags) a point on the level's calibrated plan
+//  and saves; that produces a .location-slot FieldReportItemPhoto whose image is
+//  a tight map snippet cropped around the pin (LocationSnippetRenderer), plus
+//  the floorLevel/floorX/floorY that snippet was cropped at. That per-item
+//  snippet is the ONLY map the report prints - there is no whole-plan section -
+//  and there is no camera in this flow, nor a "pin an existing photo" step.
 //
-//  Public entry point: FloorPlanPinPlacementView(photo:project:)
+//  Saving REPLACES the item's existing location reference rather than adding
+//  another one: the item is in one place, so the newest pin is the answer. See
+//  savePin().
+//
+//  If the item's floor has a GPS-calibrated plan, FloorPlanGeoreferencingService
+//  seeds the pin at the device's current fix so the user usually only nudges it.
+//  Indoor GPS is only ever an assist (5-20m accuracy, no floor signal) - the
+//  point the user leaves the pin at is always what gets saved.
+//
+//  Public entry point: FloorPlanPinPlacementView(item:project:), pushed from
+//  LineItemCaptureView's Location Reference "Place Pin" button.
 //
 
+import CoreLocation
+import Supabase
 import SwiftData
 import SwiftUI
 
 struct FloorPlanPinPlacementView: View {
-    let photo: FieldReportItemPhoto
+    let item: FieldReportItem
     let project: Project
 
     @Environment(\.modelContext) private var modelContext
@@ -27,11 +40,12 @@ struct FloorPlanPinPlacementView: View {
     @State private var pinDisplayPosition: CGPoint?
     @State private var dragStartPinPosition: CGPoint?
     @State private var isLoadingImage = false
+    @State private var isSaving = false
     @State private var errorMessage: String?
     @State private var showingManagement = false
 
     private var matchingFloorPlan: ProjectFloorPlan? {
-        guard let level = photo.item?.levelName, !level.isEmpty else { return nil }
+        guard let level = item.levelName, !level.isEmpty else { return nil }
         return project.floorPlans.first { $0.levelName == level }
     }
 
@@ -59,8 +73,12 @@ struct FloorPlanPinPlacementView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .confirmationAction) {
-                Button("Save") { confirmPin() }
-                    .disabled(pinDisplayPosition == nil)
+                if isSaving {
+                    ProgressView()
+                } else {
+                    Button("Save") { savePin() }
+                        .disabled(pinDisplayPosition == nil)
+                }
             }
         }
         .sheet(isPresented: $showingManagement) {
@@ -72,13 +90,18 @@ struct FloorPlanPinPlacementView: View {
 
     // MARK: - Empty state
 
+    /// Normally unreachable - LineItemCaptureView checks
+    /// `item.calibratedFloorPlan` and sends the user straight to floor plan setup
+    /// instead of pushing this view. Kept as the backstop for the plan being
+    /// deleted or un-calibrated while this screen is already open, offering the
+    /// same destination rather than a dead end.
     private func emptyState(floorPlanUploaded: Bool) -> some View {
         ContentUnavailableView {
             Label("No Calibrated Floor Plan", systemImage: "map.slash")
         } description: {
             Text(floorPlanUploaded
-                 ? "A floor plan was uploaded for \"\(photo.item?.levelName ?? "this level")\" but hasn't been aligned to GPS yet."
-                 : "No floor plan has been uploaded yet for \"\(photo.item?.levelName ?? "this level")\".")
+                 ? "A floor plan was uploaded for \"\(item.levelName ?? "this level")\" but hasn't been aligned to GPS yet."
+                 : "No floor plan has been uploaded yet for \"\(item.levelName ?? "this level")\".")
         } actions: {
             Button("Open Floor Plan Setup") { showingManagement = true }
                 .buttonStyle(FAPrimaryButtonStyle())
@@ -196,31 +219,97 @@ struct FloorPlanPinPlacementView: View {
         }
     }
 
+    /// Seeds the pin from the device's current fix when there is one, so the
+    /// common case is a nudge rather than hunting for the right room. Otherwise
+    /// leaves it nil - the user places it manually with a tap, and Save stays
+    /// disabled until they do, so nothing is ever saved at a guessed point.
     private func placeInitialPinIfNeeded(floorPlan: ProjectFloorPlan) {
         guard pinDisplayPosition == nil else { return }
-        if let x = photo.floorX, let y = photo.floorY, photo.floorLevel == floorPlan.levelName {
-            // Already has a saved pin for this level - show it for adjustment.
-            pinDisplayPosition = imagePixelToDisplayPoint(CGPoint(x: CGFloat(x), y: CGFloat(y)))
-        } else if let lat = photo.gpsLat, let lng = photo.gpsLng,
-                  let suggestedPixel = FloorPlanGeoreferencingService.pixelCoordinate(for: lat, lng: lng, on: floorPlan) {
-            pinDisplayPosition = imagePixelToDisplayPoint(suggestedPixel)
-        }
-        // Otherwise leave nil - the user places it manually with a tap.
+        guard let location = LocationWeatherService.shared.lastLocation,
+              let suggestedPixel = FloorPlanGeoreferencingService.pixelCoordinate(
+                  for: location.coordinate.latitude,
+                  gpsLng: location.coordinate.longitude,
+                  on: floorPlan
+              )
+        else { return }
+        // A fix that maps outside the plan's own pixel space means the user
+        // isn't on this footprint (wrong building, or a wildly bad fix). Seeding
+        // a clamped edge pin there would look deliberate, so seed nothing and
+        // let the tap speak - same reasoning as LocationSnippetRenderer's
+        // out-of-bounds bail.
+        guard suggestedPixel.x >= 0, suggestedPixel.y >= 0,
+              suggestedPixel.x <= imagePixelSize.width, suggestedPixel.y <= imagePixelSize.height
+        else { return }
+        pinDisplayPosition = imagePixelToDisplayPoint(suggestedPixel)
     }
 
-    // MARK: - Confirm
+    // MARK: - Save
 
-    private func confirmPin() {
-        guard let floorPlan = matchingFloorPlan, let pinDisplayPosition else { return }
+    /// Turns the placed pin into the item's location reference: renders the map
+    /// snippet centered on it, writes it through the same PhotoStorageService
+    /// path a camera shot takes, and records the pixel point on the new photo so
+    /// the strip can mark it as pinned and a later edit can re-crop from the
+    /// same coordinates.
+    ///
+    /// Replaces rather than appends. An item is in exactly one place, so a
+    /// second .location entry alongside the first isn't extra information - it's
+    /// two answers to one question, with nothing to say which is current. The
+    /// existing entries (the auto-captured snippet from the camera, or an
+    /// earlier pin) are deleted first, so Place Pin always lands one reference
+    /// in the same slot position instead of growing the strip.
+    private func savePin() {
+        guard let floorPlan = matchingFloorPlan, let pinDisplayPosition, !isSaving else { return }
         let pixelPoint = displayPointToImagePixel(pinDisplayPosition)
 
-        photo.floorLevel = floorPlan.levelName
-        photo.floorX = Double(pixelPoint.x)
-        photo.floorY = Double(pixelPoint.y)
-        if photo.syncStatus == .synced { photo.syncStatus = .pending }
-        try? modelContext.save()
-        SyncService.shared.triggerSync()
-        dismiss()
+        isSaving = true
+        errorMessage = nil
+        Task {
+            let snippet = await LocationSnippetRenderer.render(floorPlan: floorPlan, pixelPoint: pixelPoint)
+            await MainActor.run {
+                guard let snippet, let fileName = try? PhotoStorageService.save(image: snippet) else {
+                    isSaving = false
+                    errorMessage = "Couldn't create the location reference from this pin. Please try again."
+                    return
+                }
+
+                // Clear the item's current reference(s) first - only once the new
+                // snippet is safely on disk, so a failed render above can never
+                // leave the item with nothing. Same delete path as
+                // LineItemCaptureView.deletePhoto: drop the local file too, or
+                // it outlives its record.
+                for existing in item.photos(in: .location) {
+                    if let existingFileName = existing.localFileName {
+                        PhotoStorageService.delete(fileName: existingFileName)
+                    }
+                    modelContext.delete(existing)
+                }
+
+                // Same construction as LineItemCaptureView.addPhotos, plus the
+                // pin coordinates. GPS is tagged for consistency with camera
+                // photos; it is not what the snippet is drawn from - the pin is.
+                let location = LocationWeatherService.shared.lastLocation
+                let photo = FieldReportItemPhoto(
+                    item: item,
+                    slot: .location,
+                    sortOrder: 0,
+                    localFileName: fileName,
+                    gpsLat: location?.coordinate.latitude,
+                    gpsLng: location?.coordinate.longitude,
+                    createdByUserID: AuthService.shared.currentUserID ?? UUID()
+                )
+                photo.floorLevel = floorPlan.levelName
+                photo.floorX = Double(pixelPoint.x)
+                photo.floorY = Double(pixelPoint.y)
+                modelContext.insert(photo)
+
+                item.updatedAt = .now
+                if item.syncStatus == .synced { item.syncStatus = .pending }
+                try? modelContext.save()
+                SyncService.shared.triggerSync()
+                isSaving = false
+                dismiss()
+            }
+        }
     }
 
     // MARK: - Geometry helpers

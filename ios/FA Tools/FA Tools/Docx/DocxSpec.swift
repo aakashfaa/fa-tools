@@ -32,16 +32,26 @@ enum DocxLayout {
     // Metadata grid columns
     static let metaGridColumns = [1512, 3960, 1512, 3671]
 
-    // Line item block columns: [ITEM label] [number/title] [description]
-    // col1+col2 are merged (gridSpan=2) in rows 2 and 3
-    static let itemGridColumns = [1296, 1584, 7344]
-    static let itemGridMergedWidth = 1296 + 1584 // 2880
+    // Line item block columns. Four grid columns, because the header row and the
+    // two body rows merge them differently:
+    //   row 1: [ITEM label 1296] [number 749+835] [title 7344]
+    //   rows 2-3: [location 1296+749] [description 835+7344]
+    // The body split is deliberately 20/80 of the 10224-twip table (2045/8179),
+    // matching ReportPreviewView's ItemRowLayout so the description photo prints
+    // at the same fraction of the row on both surfaces. When an item has no
+    // location column at all the description cell spans all four (100%).
+    static let itemGridColumns = [1296, 749, 835, 7344]
+    static let itemGridTotalWidth = 1296 + 749 + 835 + 7344 // 10224
+    static let itemLocationColumnWidth = 1296 + 749 // 2045 = 20%
+    static let itemDescriptionColumnWidth = 835 + 7344 // 8179 = 80%
 
     // Open items table columns
     static let openItemsColumns = [2160, 8100]
 
-    static let borderSizeStandard = 6 // 0.5pt, in eighths-of-a-point
-    static let borderSizeDashed = 6
+    // Border widths in eighths of a point, as the reference declares them:
+    // solid cell borders at sz=6, the photo cells' dashed borders at sz=8.
+    static let borderSizeStandard = 6
+    static let borderSizeDashed = 8
 }
 
 enum DocxFont {

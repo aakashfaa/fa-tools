@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- Finegold Alexander Architects Inc. -->
+	<key>teamID</key>
+	<string>RK8R946HCK</string>
+
+	<key>method</key>
+	<string>app-store-connect</string>
+
+	<key>signingStyle</key>
+	<string>automatic</string>
+
+	<!-- Upload dSYMs so TestFlight crash reports are symbolicated. -->
+	<key>uploadSymbols</key>
+	<true/>
+
+	<!-- We manage MARKETING_VERSION / CURRENT_PROJECT_VERSION ourselves in
+	     scripts/testflight.sh; don't let Xcode silently rewrite them. -->
+	<key>manageAppVersionAndBuildNumber</key>
+	<false/>
+
+	<key>stripSwiftSymbols</key>
+	<true/>
+</dict>
+</plist>

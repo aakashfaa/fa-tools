@@ -65,8 +65,17 @@ final class AuthService {
         )
     }
 
+    /// Uses `.local` scope deliberately: a "Log Out" tap on this device should
+    /// only end this device's session, not every session the user has open
+    /// elsewhere (the `.global` default). supabase-swift clears the local
+    /// Keychain session and fires the `.signedOut` auth-state event
+    /// synchronously *before* attempting the network call to invalidate the
+    /// session server-side, so this behaves correctly offline too: the local
+    /// session is always gone (and RootView has already routed back to
+    /// AuthView) even if the subsequent network request throws. Callers
+    /// should still `try?` this, since the server-side half is best-effort.
     func signOut() async throws {
-        try await SupabaseManager.client.auth.signOut()
+        try await SupabaseManager.client.auth.signOut(scope: .local)
     }
 
     var currentUserID: UUID? {

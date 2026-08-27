@@ -62,13 +62,26 @@ struct FloorPlanManagementView: View {
         }
         .navigationDestination(item: $selectedLevel) { level in
             if let plan = floorPlansByLevel[level] {
-                FloorPlanCalibrationView(floorPlan: plan, project: project)
+                FloorPlanCalibrationView(floorPlan: plan, project: project) {
+                    selectedLevel = nil
+                }
             } else {
-                FloorPlanUploadView(project: project, levelName: level)
+                // Clearing the level that pushed the upload view pops it and
+                // the calibration view stacked on top of it in one step, so a
+                // first-time calibration lands back on this list.
+                FloorPlanUploadView(project: project, levelName: level) {
+                    selectedLevel = nil
+                }
             }
         }
         .navigationDestination(item: $replacingLevel) { level in
-            FloorPlanUploadView(project: project, levelName: level, existingFloorPlan: floorPlansByLevel[level])
+            FloorPlanUploadView(
+                project: project,
+                levelName: level,
+                existingFloorPlan: floorPlansByLevel[level]
+            ) {
+                replacingLevel = nil
+            }
         }
     }
 }
@@ -77,54 +90,16 @@ private struct FloorPlanLevelRow: View {
     let level: String
     let floorPlan: ProjectFloorPlan?
 
-    private enum Status {
-        case notUploaded
-        case uploadedNotCalibrated
-        case calibrated
-
-        var label: String {
-            switch self {
-            case .notUploaded: return "Not uploaded"
-            case .uploadedNotCalibrated: return "Needs GPS alignment"
-            case .calibrated: return "Calibrated"
-            }
-        }
-
-        var color: Color {
-            switch self {
-            case .notUploaded: return FAColor.midGray
-            case .uploadedNotCalibrated: return FAColor.accentOrange
-            case .calibrated: return .green
-            }
-        }
-
-        var systemImage: String {
-            switch self {
-            case .notUploaded: return "circle.dashed"
-            case .uploadedNotCalibrated: return "exclamationmark.triangle.fill"
-            case .calibrated: return "checkmark.circle.fill"
-            }
-        }
-    }
-
-    private var status: Status {
-        guard let floorPlan else { return .notUploaded }
-        return floorPlan.isCalibrated ? .calibrated : .uploadedNotCalibrated
-    }
-
     var body: some View {
         HStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 4) {
                 Text(level)
                     .font(FATextStyle.cardTitle)
                     .foregroundStyle(FAColor.navy)
-                Text(status.label)
-                    .font(FATextStyle.caption)
-                    .foregroundStyle(status.color)
+                FloorPlanStatusBadge(floorPlan: floorPlan, showLabel: true)
             }
             Spacer()
-            Image(systemName: status.systemImage)
-                .foregroundStyle(status.color)
+            FloorPlanStatusBadge(floorPlan: floorPlan)
         }
         .padding(.vertical, 6)
     }

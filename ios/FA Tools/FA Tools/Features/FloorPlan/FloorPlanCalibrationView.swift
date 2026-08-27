@@ -32,12 +32,22 @@
 
 import CoreLocation
 import MapKit
+import Supabase
 import SwiftData
 import SwiftUI
 
 struct FloorPlanCalibrationView: View {
     let floorPlan: ProjectFloorPlan
     let project: Project
+    /// Called after a successful "Lock In Alignment" save, in place of this
+    /// view's own `dismiss()`. This screen is reachable at two different
+    /// navigation depths (pushed directly from FloorPlanManagementView, or
+    /// pushed from FloorPlanUploadView which is itself pushed from the
+    /// management list), and a local `dismiss()` only pops one level - which
+    /// left the fresh-upload path stranded on the upload screen. The presenter
+    /// supplies whatever unwinding is correct for its own depth; when nil, the
+    /// local single-level `dismiss()` is used.
+    var onCalibrated: (() -> Void)?
 
     @Environment(\.modelContext) private var modelContext
     @Environment(\.dismiss) private var dismiss
@@ -383,7 +393,11 @@ struct FloorPlanCalibrationView: View {
 
         try? modelContext.save()
         SyncService.shared.triggerSync()
-        dismiss()
+        if let onCalibrated {
+            onCalibrated()
+        } else {
+            dismiss()
+        }
     }
 }
 
@@ -405,7 +419,7 @@ private struct FloorPlanMapView: UIViewRepresentable {
         view.isZoomEnabled = interactionEnabled
         if let initialCenter {
             view.setRegion(
-                MKCoordinateRegion(center: initialCenter, latitudinalMeters: 150, longitudinalMeters: 150),
+                MKCoordinateRegion(center: initialCenter, latitudinalMeters: 100, longitudinalMeters: 100),
                 animated: false
             )
         }
