@@ -20,6 +20,9 @@ struct PhotoSlotStrip: View {
     let onDelete: (FieldReportItemPhoto) -> Void
     var addSystemImage: String = "camera.fill"
     var addLabel: String = "Add"
+    /// When set, the add tile opens this menu instead of calling `onAdd`
+    /// (description slot: camera / library / My Photos). Location slot leaves it nil.
+    var addMenu: AnyView? = nil
 
     var body: some View {
         ScrollView(.horizontal, showsIndicators: false) {
@@ -27,19 +30,10 @@ struct PhotoSlotStrip: View {
                 ForEach(photos) { photo in
                     PhotoThumbnail(photo: photo, onDelete: { onDelete(photo) })
                 }
-                Button(action: onAdd) {
-                    VStack(spacing: 4) {
-                        Image(systemName: addSystemImage)
-                        Text(addLabel).font(FATextStyle.caption)
-                    }
-                    .foregroundStyle(FAColor.accentOrange)
-                    .frame(width: 84, height: 84)
-                    .background(FAColor.nearWhiteFill)
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            .strokeBorder(FAColor.dashedBorderGray, style: StrokeStyle(lineWidth: 1.5, dash: [5]))
-                    )
-                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                if let addMenu {
+                    Menu { addMenu } label: { addTile }
+                } else {
+                    Button(action: onAdd) { addTile }
                 }
             }
             .padding(.vertical, 4)
@@ -47,10 +41,29 @@ struct PhotoSlotStrip: View {
     }
 }
 
+extension PhotoSlotStrip {
+    fileprivate var addTile: some View {
+        VStack(spacing: 4) {
+            Image(systemName: addSystemImage)
+            Text(addLabel).font(FATextStyle.caption)
+        }
+        .foregroundStyle(FAColor.accentOrange)
+        .frame(width: 84, height: 84)
+        .background(FAColor.nearWhiteFill)
+        .overlay(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .strokeBorder(FAColor.dashedBorderGray, style: StrokeStyle(lineWidth: 1.5, dash: [5]))
+        )
+        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+    }
+}
+
 private struct PhotoThumbnail: View {
     let photo: FieldReportItemPhoto
     let onDelete: () -> Void
     @State private var image: UIImage?
+    @State private var confirmingDelete = false
+    @State private var saveMessage: String?
 
     var body: some View {
         Group {
@@ -70,7 +83,8 @@ private struct PhotoThumbnail: View {
         .background(FAColor.lightGrayFill)
         .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
         .overlay(alignment: .topTrailing) {
-            Button(action: onDelete) {
+            // One stray tap used to destroy the photo; ask first.
+            Button { confirmingDelete = true } label: {
                 Image(systemName: "xmark.circle.fill")
                     .foregroundStyle(.white, .black.opacity(0.6))
             }
@@ -88,16 +102,37 @@ private struct PhotoThumbnail: View {
             }
         }
         .contextMenu {
-            if let image {
+            if image != nil {
                 Button {
-                    UIImageWriteToSavedPhotosAlbum(image, nil, nil, nil)
+                    Task {
+                        // The tile only holds a downsampled thumbnail; save
+                        // the full-resolution photo.
+                        guard let full = await PhotoImageLoader.fullImage(for: photo) else {
+                            saveMessage = "Couldn't load this photo. Check your connection and try again."
+                            return
+                        }
+                        let ok = await PhotoLibrarySaver.save(full)
+                        saveMessage = ok ? "Saved to Photos" : PhotoLibrarySaver.failureMessage()
+                    }
                 } label: { Label("Save to Photos", systemImage: "square.and.arrow.down") }
             }
         }
-        .task {
-            if let fileName = photo.localFileName {
-                image = UIImage(contentsOfFile: PhotoStorageService.url(for: fileName).path)
-            }
+        .alert("Delete Photo?", isPresented: $confirmingDelete) {
+            Button("Delete", role: .destructive, action: onDelete)
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Photos taken in FA Tools stay in My Photos (account menu) for \(PhotoArchiveService.retentionDays) days.")
+        }
+        .alert(saveMessage ?? "", isPresented: Binding(get: { saveMessage != nil }, set: { if !$0 { saveMessage = nil } })) {
+            Button("OK", role: .cancel) {}
+        }
+        // Local file if this device still has it, else the Storage copy - a
+        // collaborator's photo (or our own after the local file was purged)
+        // has no local file at all and used to render as an empty tile.
+        // Keyed on storagePath so a photo that finishes uploading after its
+        // local file vanished still gets a second chance.
+        .task(id: photo.storagePath) {
+            image = await PhotoImageLoader.thumbnail(for: photo, maxPixel: 300)
         }
     }
 }

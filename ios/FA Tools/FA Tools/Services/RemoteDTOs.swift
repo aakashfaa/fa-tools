@@ -66,6 +66,7 @@ struct FieldReportInsertDTO: Codable {
     var includeGeneralNotes: Bool
     var includeLocationPhotos: Bool
     var includeFloorReferences: Bool
+    var photoSize: String?
     var displayNumberOverride: String?
     var status: String
 
@@ -83,6 +84,7 @@ struct FieldReportInsertDTO: Codable {
         case includeGeneralNotes = "include_general_notes"
         case includeLocationPhotos = "include_location_photos"
         case includeFloorReferences = "include_floor_references"
+        case photoSize = "photo_size"
         case displayNumberOverride = "display_number_override"
         case status
     }
@@ -102,6 +104,7 @@ struct FieldReportRowDTO: Codable {
     var includeGeneralNotes: Bool
     var includeLocationPhotos: Bool
     var includeFloorReferences: Bool
+    var photoSize: String?
     var displayNumberOverride: String?
     var status: String
 
@@ -119,6 +122,7 @@ struct FieldReportRowDTO: Codable {
         case includeGeneralNotes = "include_general_notes"
         case includeLocationPhotos = "include_location_photos"
         case includeFloorReferences = "include_floor_references"
+        case photoSize = "photo_size"
         case displayNumberOverride = "display_number_override"
         case status
     }
@@ -207,6 +211,40 @@ struct FieldReportItemPhotoInsertDTO: Codable {
         case floorX = "floor_x"
         case floorY = "floor_y"
         case createdBy = "created_by"
+    }
+}
+
+/// Pull payload for `field_report_item_photos`. Kept separate from the insert
+/// DTO (whose shape it mirrors) so the pull can tolerate columns the push
+/// never sends and so a later server-side column doesn't silently start being
+/// written back. `created_by` is NOT NULL server-side.
+struct FieldReportItemPhotoRowDTO: Codable, Identifiable {
+    var id: UUID
+    var itemId: UUID
+    var slot: String
+    var storagePath: String
+    var sortOrder: Int
+    var gpsLat: Double?
+    var gpsLng: Double?
+    var floorLevel: String?
+    var floorX: Double?
+    var floorY: Double?
+    var createdBy: UUID
+    var createdAt: Date?
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case itemId = "item_id"
+        case slot
+        case storagePath = "storage_path"
+        case sortOrder = "sort_order"
+        case gpsLat = "gps_lat"
+        case gpsLng = "gps_lng"
+        case floorLevel = "floor_level"
+        case floorX = "floor_x"
+        case floorY = "floor_y"
+        case createdBy = "created_by"
+        case createdAt = "created_at"
     }
 }
 

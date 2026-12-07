@@ -76,28 +76,32 @@ enum DocxRun {
 }
 
 enum DocxParagraph {
+    /// - Parameter keepNext: `<w:keepNext/>` - Word keeps this paragraph on the
+    ///   same page as the next one. Inside a table row it keeps the row with
+    ///   the following row, which is how an item's header and text rows are
+    ///   never left stranded at the foot of a page away from their photos.
     static func make(
         _ runsXML: String,
         alignment: String? = nil,
         spacingAfterTwips: Int? = nil,
-        spacingBeforeTwips: Int? = nil
+        spacingBeforeTwips: Int? = nil,
+        keepNext: Bool = false
     ) -> String {
-        var pPr = ""
-        if alignment != nil || spacingAfterTwips != nil || spacingBeforeTwips != nil {
-            var inner = ""
-            if let alignment { inner += "<w:jc w:val=\"\(alignment)\"/>" }
-            if spacingAfterTwips != nil || spacingBeforeTwips != nil {
-                let after = spacingAfterTwips.map { "w:after=\"\($0)\"" } ?? ""
-                let before = spacingBeforeTwips.map { "w:before=\"\($0)\"" } ?? ""
-                inner += "<w:spacing \(before) \(after)/>"
-            }
-            pPr = "<w:pPr>\(inner)</w:pPr>"
+        // Child order is CT_PPr's sequence: keepNext ... spacing ... jc.
+        var inner = ""
+        if keepNext { inner += "<w:keepNext/>" }
+        if spacingAfterTwips != nil || spacingBeforeTwips != nil {
+            let after = spacingAfterTwips.map { "w:after=\"\($0)\"" } ?? ""
+            let before = spacingBeforeTwips.map { "w:before=\"\($0)\"" } ?? ""
+            inner += "<w:spacing \(before) \(after)/>"
         }
+        if let alignment { inner += "<w:jc w:val=\"\(alignment)\"/>" }
+        let pPr = inner.isEmpty ? "" : "<w:pPr>\(inner)</w:pPr>"
         return "<w:p>\(pPr)\(runsXML)</w:p>"
     }
 
-    static func simpleText(_ text: String, style: RunStyle, alignment: String? = nil) -> String {
-        make(DocxRun.text(text, style: style), alignment: alignment)
+    static func simpleText(_ text: String, style: RunStyle, alignment: String? = nil, keepNext: Bool = false) -> String {
+        make(DocxRun.text(text, style: style), alignment: alignment, keepNext: keepNext)
     }
 }
 
@@ -123,11 +127,44 @@ enum CellBorderStyle {
 /// metadata grid - and carries no `<w:tcMar>` at all on its solid colour bars,
 /// whose height comes from the row height alone.
 struct DocxCellMargins {
-    var verticalTwips: Int
+    var topTwips: Int
+    var bottomTwips: Int
     var horizontalTwips: Int
+
+    init(verticalTwips: Int, horizontalTwips: Int) {
+        self.init(topTwips: verticalTwips, bottomTwips: verticalTwips, horizontalTwips: horizontalTwips)
+    }
+
+    /// Separate top/bottom, for the stacked photo rows of a line item: the rows
+    /// read as one padded band, so only the band's outer edges get the full
+    /// vertical padding and the seams between rows share a smaller one.
+    init(topTwips: Int, bottomTwips: Int, horizontalTwips: Int) {
+        self.topTwips = topTwips
+        self.bottomTwips = bottomTwips
+        self.horizontalTwips = horizontalTwips
+    }
 
     static let standard = DocxCellMargins(verticalTwips: 80, horizontalTwips: 100)
     static let metadataGrid = DocxCellMargins(verticalTwips: 90, horizontalTwips: 110)
+}
+
+/// Which of a cell's four border edges are drawn. Everything by default; a
+/// line item's photo cells drop the top/bottom edges between their stacked
+/// rows so the rows still look like one dashed box.
+struct DocxCellEdges: OptionSet {
+    let rawValue: Int
+    static let top = DocxCellEdges(rawValue: 1 << 0)
+    static let left = DocxCellEdges(rawValue: 1 << 1)
+    static let bottom = DocxCellEdges(rawValue: 1 << 2)
+    static let right = DocxCellEdges(rawValue: 1 << 3)
+    static let all: DocxCellEdges = [.top, .left, .bottom, .right]
+}
+
+/// `w:vMerge` on a cell: `restart` opens a vertically merged cell, `continue`
+/// extends the one above it into this row.
+enum DocxVerticalMerge: String {
+    case restart
+    case `continue`
 }
 
 struct DocxCellStyle {
@@ -135,11 +172,16 @@ struct DocxCellStyle {
     var gridSpan: Int? = nil
     var fillColor: String? = nil
     var border: CellBorderStyle = .solid(color: DocxColor.borderGray)
+    /// Edges of `border` actually drawn. Omitted edges are left out of
+    /// `<w:tcBorders>` entirely, which (with no table-level borders declared)
+    /// prints no line there.
+    var borderEdges: DocxCellEdges = .all
     var margins: DocxCellMargins? = .standard
     /// Only the metadata grid's cells and the line-item photo cells are
     /// vertically centered in the reference; everywhere else it leaves the
     /// default (top), so this stays nil unless a caller opts in.
     var verticalAlignment: String? = nil
+    var verticalMerge: DocxVerticalMerge? = nil
 }
 
 enum DocxTableCell {
@@ -148,21 +190,26 @@ enum DocxTableCell {
         if let gridSpan = style.gridSpan {
             tcPr += "<w:gridSpan w:val=\"\(gridSpan)\"/>"
         }
+        // CT_TcPr order: tcW, gridSpan, vMerge, tcBorders, shd, tcMar, vAlign.
+        if let merge = style.verticalMerge {
+            tcPr += "<w:vMerge w:val=\"\(merge.rawValue)\"/>"
+        }
         if let border = style.border.xmlValAndColor {
-            let edge = "<w:top w:val=\"\(border.val)\" w:sz=\"\(border.size)\" w:space=\"0\" w:color=\"\(border.color)\"/>" +
-                "<w:left w:val=\"\(border.val)\" w:sz=\"\(border.size)\" w:space=\"0\" w:color=\"\(border.color)\"/>" +
-                "<w:bottom w:val=\"\(border.val)\" w:sz=\"\(border.size)\" w:space=\"0\" w:color=\"\(border.color)\"/>" +
-                "<w:right w:val=\"\(border.val)\" w:sz=\"\(border.size)\" w:space=\"0\" w:color=\"\(border.color)\"/>"
-            tcPr += "<w:tcBorders>\(edge)</w:tcBorders>"
+            func edge(_ name: String, _ flag: DocxCellEdges) -> String {
+                guard style.borderEdges.contains(flag) else { return "" }
+                return "<w:\(name) w:val=\"\(border.val)\" w:sz=\"\(border.size)\" w:space=\"0\" w:color=\"\(border.color)\"/>"
+            }
+            let edges = edge("top", .top) + edge("left", .left) + edge("bottom", .bottom) + edge("right", .right)
+            if !edges.isEmpty { tcPr += "<w:tcBorders>\(edges)</w:tcBorders>" }
         }
         if let fill = style.fillColor {
             tcPr += "<w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"\(fill)\"/>"
         }
         if let margins = style.margins {
             tcPr += "<w:tcMar>" +
-                "<w:top w:w=\"\(margins.verticalTwips)\" w:type=\"dxa\"/>" +
+                "<w:top w:w=\"\(margins.topTwips)\" w:type=\"dxa\"/>" +
                 "<w:left w:w=\"\(margins.horizontalTwips)\" w:type=\"dxa\"/>" +
-                "<w:bottom w:w=\"\(margins.verticalTwips)\" w:type=\"dxa\"/>" +
+                "<w:bottom w:w=\"\(margins.bottomTwips)\" w:type=\"dxa\"/>" +
                 "<w:right w:w=\"\(margins.horizontalTwips)\" w:type=\"dxa\"/>" +
                 "</w:tcMar>"
         }
@@ -178,6 +225,10 @@ enum DocxTableRow {
     ///   - cantSplit: keeps the row whole across a page break. The reference
     ///     sets it on every line-item row, which is what stops a photo row from
     ///     being sliced in half by pagination.
+    ///   - repeatsAsHeader: `<w:tblHeader/>` - Word reprints the row at the top
+    ///     of each page the table continues onto. Only meaningful on a table's
+    ///     leading rows; a line item uses it on its ITEM row so an item split
+    ///     between photo rows still says which item it is on the next page.
     ///   - justification: row alignment. Centered to pair with `tblPr`'s own
     ///     `<w:jc w:val="center"/>`, as the reference does on its centered
     ///     tables. Pass nil for a table positioned with `tblInd` instead (the
@@ -187,14 +238,17 @@ enum DocxTableRow {
         cellsXML: String,
         heightTwips: Int? = nil,
         cantSplit: Bool = false,
+        repeatsAsHeader: Bool = false,
         justification: String? = "center"
     ) -> String {
-        // Child order follows the reference: cantSplit, trHeight, jc.
+        // Child order follows the reference and the schema's listing order:
+        // cantSplit, trHeight, tblHeader, jc.
         var trPr = ""
         if cantSplit { trPr += "<w:cantSplit/>" }
         if let heightTwips {
             trPr += "<w:trHeight w:val=\"\(heightTwips)\" w:hRule=\"atLeast\"/>"
         }
+        if repeatsAsHeader { trPr += "<w:tblHeader/>" }
         if let justification { trPr += "<w:jc w:val=\"\(justification)\"/>" }
         let trPrXML = trPr.isEmpty ? "" : "<w:trPr>\(trPr)</w:trPr>"
         return "<w:tr>\(trPrXML)\(cellsXML)</w:tr>"
@@ -269,7 +323,13 @@ enum DocxImage {
             width = maxWidthEMU
             height = maxWidthEMU
         }
+        return inlineDrawing(relID: relID, widthEMU: width, heightEMU: height, docPrID: docPrID)
+    }
 
+    /// One inline image at an explicit size - the caller has already worked
+    /// out both dimensions (the line-item photo grid sizes by height, see
+    /// ReportPhotoLayout).
+    static func inlineDrawing(relID: String, widthEMU width: Int, heightEMU height: Int, docPrID: Int) -> String {
         return """
         <w:r><w:drawing>\
         <wp:inline distT="0" distB="0" distL="0" distR="0">\

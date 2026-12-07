@@ -44,7 +44,12 @@ enum LocationSnippetRenderer {
     /// evaluated in the *caller's* isolation - under this target's
     /// MainActor-by-default isolation, a MainActor-isolated constant there is a
     /// concurrency warning at every call site.
-    nonisolated static let defaultCropRadiusMeters: Double = 5
+    ///
+    /// Raised from 5m to 10m (a 20m square) after field feedback that the
+    /// room-scale crop gave too little context to tell where the pin was. The
+    /// crop/output pixel caps below were raised with it so the wider window
+    /// stays legible instead of being squeezed back down to the old detail.
+    nonisolated static let defaultCropRadiusMeters: Double = 10
     /// Crop side, in raster pixels, below which a literal `cropRadiusMeters`
     /// window would be too few pixels to read once scaled up to thumbnail/photo
     /// size (a coarsely-scaled plan - one pixel covering a large distance - can
@@ -52,12 +57,12 @@ enum LocationSnippetRenderer {
     private static let minCropPixels: CGFloat = 240
     /// Upper bound on the crop, so a finely-scaled plan (many pixels per meter)
     /// still yields a tight close-up rather than a wide area shot.
-    private static let maxCropPixels: CGFloat = 800
+    private static let maxCropPixels: CGFloat = 1200
     /// Longest edge of the returned image. The snippet prints small by design
     /// (see `defaultCropRadiusMeters`), so this is sized for that cell rather
     /// than for full-page viewing - it also keeps the per-item JPEG from
     /// bloating an exported .docx.
-    private static let maxOutputPixels: CGFloat = 480
+    private static let maxOutputPixels: CGFloat = 720
 
     /// Crops a zoomed-in region of `floorPlan`'s rendered raster centered on
     /// `gpsLat`/`gpsLng` (mapped to pixel space by

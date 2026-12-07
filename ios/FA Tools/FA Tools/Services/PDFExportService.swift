@@ -15,12 +15,17 @@
 //     runs. Every raster the preview normally loads asynchronously has to be
 //     resolved first - hence `resolveImages(for:)` and `ReportPreviewImages`.
 //  2. ImageRenderer has no concept of a page break, so pagination is done here:
-//     the caller hands over the preview as a list of atomic blocks, and blocks
-//     are packed onto Letter pages whole instead of the whole document being
-//     sliced blindly (which would cut through photos and item tables).
+//     the caller hands over the preview as a list of blocks (`PDFBlock`), and
+//     they are packed onto Letter pages instead of the whole document being
+//     sliced blindly (which would cut through photos and item tables). Most
+//     blocks are atomic; a line item is splittable *between its photo rows*,
+//     so a long item flows onto the next page under a "(cont.)" header rather
+//     than either jumping whole to the next page (leaving a big gap behind)
+//     or being sliced through a photo.
 //
 
 import CoreGraphics
+import OSLog
 import Supabase
 import SwiftUI
 import UIKit
@@ -41,8 +46,31 @@ struct ReportPreviewImages {
     static let unresolved = ReportPreviewImages()
 }
 
+/// One piece of the document as the paginator sees it.
+enum PDFBlock {
+    /// Kept whole on one page whenever it fits on one.
+    case atomic(AnyView)
+    /// A line item: drawn as its segments stacked, but a page break may fall
+    /// between any two segments (never inside one).
+    case splittable(PDFSplittableBlock)
+}
+
+struct PDFSplittableBlock {
+    /// Stacked top to bottom with no spacing, the segments draw the whole
+    /// block. Each segment is one unbreakable band (e.g. one photo row).
+    let segments: [AnyView]
+    /// Drawn at the top of a page that continues this block, ahead of the
+    /// next segment (the item's "ITEM 003-05 (cont.)" header).
+    let continuationHeader: AnyView
+    /// Drawn after the last segment that fits on a page when the block
+    /// continues on the next one - closes the item's box at the page foot.
+    let closer: AnyView
+}
+
 @MainActor
 enum PDFExportService {
+    static let log = Logger(subsystem: "com.faainc.FA-Tools", category: "pdf")
+
     /// US Letter in points, derived from the .docx spec's twips (20 twips = 1pt)
     /// so both exports come off the same paper.
     static let pageSize = CGSize(
@@ -74,7 +102,7 @@ enum PDFExportService {
     ///
     /// `rasterizationScale` only affects content SwiftUI has to flatten (the
     /// item photos and location snippets); text and fills stay vector.
-    static func pdfData(blocks: [AnyView], rasterizationScale: CGFloat = 2) -> Data? {
+    static func pdfData(blocks: [PDFBlock], rasterizationScale: CGFloat = 2) -> Data? {
         guard !blocks.isEmpty else { return nil }
         let contentSize = contentSize
         guard contentSize.width > 0, contentSize.height > 0 else { return nil }
@@ -93,39 +121,130 @@ enum PDFExportService {
         return data.isEmpty ? nil : data
     }
 
-    /// Greedily packs blocks onto pages, never splitting one across a page break.
-    /// A block that can't fit a page even on its own gets a group to itself and
-    /// is sliced by `draw(group:...)` - the only case where a break can land
-    /// mid-content.
+    /// Greedily packs blocks onto pages.
+    ///
+    /// - Atomic blocks are never split: one that doesn't fit the rest of the
+    ///   page starts the next page.
+    /// - A splittable block (line item) goes on whole if it fits the rest of
+    ///   the page. Otherwise its segments are placed one by one; when the next
+    ///   segment doesn't fit, the page is closed with the block's `closer`
+    ///   (if any of its segments are already on it) and the next page opens
+    ///   with its `continuationHeader`. Room for the closer is reserved
+    ///   whenever a non-final segment is placed, so the closer always fits.
+    ///   If nothing of the block is on the page yet it simply starts the next
+    ///   page - no "(cont.)" for an item that hasn't begun.
+    /// - Anything (atomic block, or a single segment) taller than a full page
+    ///   gets a group to itself and is sliced by `draw(group:...)` - the only
+    ///   case where a break can land mid-content.
     private static func paginate(
-        blocks: [AnyView],
+        blocks: [PDFBlock],
         contentSize: CGSize,
         rasterizationScale: CGFloat
     ) -> [[AnyView]] {
+        let pageHeight = contentSize.height
         var groups: [[AnyView]] = []
         var current: [AnyView] = []
         var used: CGFloat = 0
 
-        for block in blocks {
-            let height = measuredHeight(of: block, width: contentSize.width, rasterizationScale: rasterizationScale)
-            if height > contentSize.height {
-                if !current.isEmpty {
-                    groups.append(current)
-                    current = []
-                    used = 0
-                }
-                groups.append([block])
-                continue
-            }
-            if !current.isEmpty, used + height > contentSize.height {
-                groups.append(current)
-                current = []
-                used = 0
-            }
-            current.append(block)
-            used += height
+        func measure(_ view: AnyView) -> CGFloat {
+            measuredHeight(of: view, width: contentSize.width, rasterizationScale: rasterizationScale)
         }
-        if !current.isEmpty { groups.append(current) }
+        func flush() {
+            if !current.isEmpty { groups.append(current) }
+            current = []
+            used = 0
+        }
+        func fits(_ height: CGFloat) -> Bool {
+            used + height <= pageHeight
+        }
+
+        for block in blocks {
+            switch block {
+            case .atomic(let view):
+                let height = measure(view)
+                if height > pageHeight {
+                    flush()
+                    groups.append([view])
+                    continue
+                }
+                if !current.isEmpty, !fits(height) { flush() }
+                current.append(view)
+                used += height
+
+            case .splittable(let item):
+                let heights = item.segments.map(measure)
+                let total = heights.reduce(0, +)
+                if fits(total) {
+                    current.append(contentsOf: item.segments)
+                    used += total
+                    continue
+                }
+
+                let headerHeight = measure(item.continuationHeader)
+                let closerHeight = measure(item.closer)
+                let lastIndex = item.segments.count - 1
+                // Whether a segment of this block is on the page being filled.
+                var segmentOnPage = false
+
+                for (index, segment) in item.segments.enumerated() {
+                    let height = heights[index]
+                    let reserve = index < lastIndex ? closerHeight : 0
+                    if fits(height + reserve) {
+                        current.append(segment)
+                        used += height
+                        segmentOnPage = true
+                        continue
+                    }
+
+                    // Page break inside (or just ahead of) this block.
+                    if segmentOnPage {
+                        // Always fits after a reserved placement; the check
+                        // only matters after the fresh-page case below.
+                        if fits(closerHeight) { current.append(item.closer) }
+                        flush()
+                        current = [item.continuationHeader]
+                        used = headerHeight
+                        segmentOnPage = false
+                    } else if index == 0 {
+                        flush()
+                    }
+                    // else: the page already opens with this block's
+                    // continuation header (after an oversized segment below).
+
+                    // On a fresh page the closer reservation is waived: a
+                    // segment that fits the page is better unsliced with an
+                    // open box bottom than sliced to make room for a line.
+                    if fits(height) {
+                        current.append(segment)
+                        used += height
+                        segmentOnPage = true
+                    } else if height <= pageHeight {
+                        // Fits a page, just not under the "(cont.)" header:
+                        // an unsliced photo row beats a repeated header.
+                        current = [segment]
+                        used = height
+                        segmentOnPage = true
+                    } else {
+                        // Taller than a page on its own: slice it, along with
+                        // whatever already opens its page, and carry on under
+                        // a fresh continuation header if the block goes on.
+                        current.append(segment)
+                        if index < lastIndex {
+                            current.append(item.closer)
+                            groups.append(current)
+                            current = [item.continuationHeader]
+                            used = headerHeight
+                        } else {
+                            groups.append(current)
+                            current = []
+                            used = 0
+                        }
+                        segmentOnPage = false
+                    }
+                }
+            }
+        }
+        flush()
         return groups
     }
 
@@ -169,7 +288,10 @@ enum PDFExportService {
                 width: contentSize.width,
                 height: contentSize.height
             )
-            let sliceCount = max(1, Int(ceil(renderedSize.height / contentSize.height)))
+            // The half-point slack absorbs rounding between the per-block
+            // heights the paginator summed and this one combined layout, so a
+            // page packed exactly full doesn't spill a blank second slice.
+            let sliceCount = max(1, Int(ceil((renderedSize.height - 0.5) / contentSize.height)))
 
             for slice in 0..<sliceCount {
                 pdf.beginPDFPage(nil)
@@ -207,33 +329,31 @@ enum PDFExportService {
         var images = ReportPreviewImages()
         images.isResolved = true
 
-        for item in report.sortedItems {
-            for photo in item.photos {
-                if let image = await photoImage(for: photo) {
-                    images.photos[photo.id] = image
+        // Fetched concurrently, through PhotoImageLoader's disk cache. The old
+        // loop downloaded every photo one after another and downsampled each
+        // on the main actor, which put a ~30-photo report at minutes before the
+        // preview could draw; the cache also makes every later preview/export
+        // of the same report local-only.
+        let photos = report.sortedItems.flatMap(\.photos)
+        await withTaskGroup(of: (UUID, UIImage?).self) { group in
+            var next = 0
+            func addNext() {
+                guard next < photos.count else { return }
+                let photo = photos[next]
+                next += 1
+                group.addTask { @MainActor in
+                    (photo.id, await PhotoImageLoader.exportImage(for: photo))
                 }
+            }
+            // A handful in flight at once: enough to hide latency without
+            // flooding Storage or memory.
+            for _ in 0..<6 { addNext() }
+            for await (id, image) in group {
+                if let image { images.photos[id] = image }
+                addNext()
             }
         }
 
         return images
-    }
-
-    /// Same 1400px/q0.65 budget as the .docx builder's photo embed path - the
-    /// PDF was raising the same full-res originals (up to ~6MB each) into the
-    /// output the same way the .docx used to.
-    private static func photoImage(for photo: FieldReportItemPhoto) async -> UIImage? {
-        if let fileName = photo.localFileName,
-           let data = try? PhotoStorageService.data(for: fileName) {
-            let exportData = PhotoStorageService.downsampledJPEG(data: data, maxPixel: 1400, quality: 0.65) ?? data
-            return UIImage(data: exportData)
-        }
-        if let storagePath = photo.storagePath,
-           let data = try? await SupabaseManager.client.storage
-               .from(SupabaseConfig.assetsBucket)
-               .download(path: storagePath) {
-            let exportData = PhotoStorageService.downsampledJPEG(data: data, maxPixel: 1400, quality: 0.65) ?? data
-            return UIImage(data: exportData)
-        }
-        return nil
     }
 }

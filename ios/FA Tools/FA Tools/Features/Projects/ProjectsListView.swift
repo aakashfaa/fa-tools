@@ -13,80 +13,98 @@ struct ProjectsListView: View {
     @State private var showingAccount = false
 
     var body: some View {
-        ZStack(alignment: .bottomTrailing) {
-            NavigationStack {
-                List {
-                    ForEach(projects) { project in
-                        NavigationLink(destination: ReportsListView(project: project)) {
-                            ProjectRow(project: project)
-                        }
+        NavigationStack {
+            List {
+                ForEach(projects) { project in
+                    NavigationLink(destination: ReportsListView(project: project)) {
+                        ProjectRow(project: project)
                     }
-                }
-                .listStyle(.plain)
-                .navigationTitle("Projects")
-                .toolbar {
-                    ToolbarItem(placement: .topBarTrailing) {
-                        Button {
-                            showingNewProject = true
-                        } label: {
-                            Image(systemName: "plus.circle.fill")
-                        }
-                    }
-                }
-                .overlay {
-                    if projects.isEmpty {
-                        ContentUnavailableView(
-                            "No Projects Yet",
-                            systemImage: "building.2",
-                            description: Text("Tap + to set up your first project.")
-                        )
-                    }
-                }
-                .sheet(isPresented: $showingNewProject) {
-                    ProjectFormView()
                 }
             }
-
-            AccountBubbleButton {
-                showingAccount = true
+            .listStyle(.plain)
+            // Pull to refresh runs a real sync pass and holds the spinner until
+            // it finishes - new memberships and teammates' changes otherwise only
+            // arrive on the next opportunistic pass.
+            .refreshable {
+                await SyncService.shared.syncNow()
             }
-            .padding(.trailing, 20)
-            .padding(.bottom, 20)
+            .navigationTitle("Projects")
+            // The account button lives in THIS screen's toolbar (not floated
+            // over the whole NavigationStack as before), so it only appears on
+            // the Projects home page and disappears on every pushed screen.
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    AccountToolbarButton {
+                        showingAccount = true
+                    }
+                }
+            }
+            .overlay {
+                if projects.isEmpty {
+                    ContentUnavailableView(
+                        "No Projects Yet",
+                        systemImage: "building.2",
+                        description: Text("Tap + to set up your first project.")
+                    )
+                }
+            }
+            // New project is the primary action on this screen, so it gets the
+            // big thumb-reachable floating button. Attached to the List, so it
+            // also stays on the home page only.
+            .overlay(alignment: .bottomTrailing) {
+                NewProjectFloatingButton {
+                    showingNewProject = true
+                }
+                .padding(.trailing, 20)
+                .padding(.bottom, 20)
+            }
+            .sheet(isPresented: $showingNewProject) {
+                ProjectFormView()
+            }
         }
         .sheet(isPresented: $showingAccount) {
             AccountSheetView()
         }
         .tint(FAColor.accentOrange)
-        // First screen shown after signing in, and therefore the first moment a
-        // switched account could touch the previous one's leftover local data -
-        // see SyncService.discardLocalDataIfAccountChanged.
-        .task {
-            SyncService.shared.discardLocalDataIfAccountChanged(modelContext: modelContext)
-        }
+        // The account-change wipe runs before this view exists - see
+        // RootView's SignedInGate / SyncService.prepareLocalData.
     }
 }
 
-/// Small floating circular button, pinned bottom-trailing, showing the signed-in
-/// user's initials. Tapping it surfaces account details + a way to log out -
-/// there's otherwise no logout affordance anywhere in the app.
-private struct AccountBubbleButton: View {
+/// Toolbar button showing the signed-in user's initials. Tapping it surfaces
+/// account details, My Photos, the Camera Roll setting and log out - there's
+/// otherwise no logout affordance anywhere in the app.
+private struct AccountToolbarButton: View {
     let action: () -> Void
-
-    private var initials: String {
-        AccountInitials.forCurrentUser()
-    }
 
     var body: some View {
         Button(action: action) {
-            Text(initials)
-                .font(FATextStyle.cardTitle)
+            Text(AccountInitials.forCurrentUser())
+                .font(FAFont.montserrat(13, .bold))
                 .foregroundStyle(.white)
-                .frame(width: 48, height: 48)
+                .frame(width: 32, height: 32)
+                .background(FAColor.accentOrange)
+                .clipShape(Circle())
+        }
+        .accessibilityLabel("Account")
+    }
+}
+
+/// Floating circular "+" pinned bottom-trailing on the Projects list.
+private struct NewProjectFloatingButton: View {
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: "plus")
+                .font(.system(size: 22, weight: .bold))
+                .foregroundStyle(.white)
+                .frame(width: 56, height: 56)
                 .background(FAColor.accentOrange)
                 .clipShape(Circle())
                 .shadow(color: .black.opacity(0.25), radius: 6, x: 0, y: 3)
         }
-        .accessibilityLabel("Account")
+        .accessibilityLabel("New project")
     }
 }
 
@@ -97,6 +115,8 @@ private struct AccountBubbleButton: View {
 private struct AccountSheetView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var isSigningOut = false
+    @State private var showingMyPhotos = false
+    @AppStorage(PhotoPreferences.saveToCameraRollKey) private var saveToCameraRoll = false
 
     private var fullName: String {
         AuthService.shared.currentUserFullName ?? "Field Report User"
@@ -129,6 +149,28 @@ private struct AccountSheetView: View {
             }
             .padding(.top, 28)
 
+            VStack(spacing: 12) {
+                Button { showingMyPhotos = true } label: {
+                    HStack {
+                        Label("My Photos", systemImage: "photo.on.rectangle")
+                            .font(FATextStyle.bodyBold)
+                            .foregroundStyle(FAColor.navy)
+                        Spacer()
+                        Image(systemName: "chevron.right").foregroundStyle(FAColor.midGray)
+                    }
+                }
+                Divider()
+                Toggle(isOn: $saveToCameraRoll) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Save photos to Camera Roll").font(FATextStyle.bodyBold).foregroundStyle(FAColor.navy)
+                        Text("Photos taken in the app are also saved to your library.")
+                            .font(FATextStyle.caption).foregroundStyle(FAColor.midGray)
+                    }
+                }
+                .tint(FAColor.accentOrange)
+            }
+            .padding(.horizontal, 20)
+
             Button(role: .destructive) {
                 isSigningOut = true
                 Task {
@@ -150,7 +192,8 @@ private struct AccountSheetView: View {
 
             Spacer(minLength: 0)
         }
-        .presentationDetents([.height(280)])
+        .sheet(isPresented: $showingMyPhotos) { PhotoGalleryView() }
+        .presentationDetents([.height(430)])
         .presentationDragIndicator(.visible)
     }
 }

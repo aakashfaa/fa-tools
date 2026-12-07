@@ -108,13 +108,36 @@ struct ReportDetailView: View {
     /// confirmation sheet, which is the only way back out of the move.
     @State private var renumberWarning: RenumberWarning?
 
+    // MARK: Item delete state
+    /// Row whose swipe-to-delete button is currently revealed (one at a time).
+    @State private var swipeOpenItemID: UUID?
+    /// Item awaiting the "Delete Item N?" confirmation.
+    @State private var itemPendingDelete: FieldReportItem?
+
     /// Mirrors the general-notes DictationButton's active state, so the notes
     /// editor can be disabled while dictation is live - otherwise typing during
     /// dictation gets wiped by the next partial result (DictationButton's
     /// apply(_:) replaces the whole field).
     @State private var isDictatingNotes = false
 
+    /// Deleted underneath this screen - e.g. a sync pass removing a project
+    /// this account lost access to, or a report/item deleted on another
+    /// device, while it was open. Reading properties of a deleted SwiftData
+    /// model can trap, so nothing touches `report` once this is true (same
+    /// guard as LineItemCaptureView.isGone).
+    private var isGone: Bool {
+        report.isDeleted || report.modelContext == nil
+    }
+
     var body: some View {
+        if isGone {
+            Color.clear
+        } else {
+            content
+        }
+    }
+
+    private var content: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
                 metadataCard
@@ -183,6 +206,19 @@ struct ReportDetailView: View {
             Button("Cancel", role: .cancel) {}
         } message: {
             Text("This deletes the report and all of its line items and photos. This can't be undone.")
+        }
+        .alert(
+            "Delete Item \(itemPendingDelete.map { $0.displayNumber(reportDisplayNumber: report.displayNumber) } ?? "")?",
+            isPresented: Binding(
+                get: { itemPendingDelete != nil },
+                set: { if !$0 { itemPendingDelete = nil } }
+            ),
+            presenting: itemPendingDelete
+        ) { item in
+            Button("Delete Item", role: .destructive) { confirmDelete(item) }
+            Button("Cancel", role: .cancel) { swipeOpenItemID = nil }
+        } message: { _ in
+            Text("This deletes the item and its photos. Later items will be renumbered. This can't be undone.")
         }
         .sheet(isPresented: $showingPreview) {
             ReportPreviewView(report: report)
@@ -704,14 +740,25 @@ struct ReportDetailView: View {
     /// *onto* it to take its position - within the same section (reorder) or
     /// from a different section (reassign + insert at this position).
     private func draggableRow(_ item: FieldReportItem, in key: ItemSectionKey, at index: Int) -> some View {
-        NavigationLink(destination: LineItemCaptureView(item: item)) {
-            LineItemRow(
-                item: item,
-                reportDisplayNumber: report.displayNumber,
-                isRecentlyMoved: recentlyMovedItemID == item.id
-            )
+        SwipeToDeleteRow(
+            isOpen: Binding(
+                get: { swipeOpenItemID == item.id },
+                set: { open in
+                    if open { swipeOpenItemID = item.id }
+                    else if swipeOpenItemID == item.id { swipeOpenItemID = nil }
+                }
+            ),
+            onDelete: { itemPendingDelete = item }
+        ) {
+            NavigationLink(destination: LineItemCaptureView(item: item)) {
+                LineItemRow(
+                    item: item,
+                    reportDisplayNumber: report.displayNumber,
+                    isRecentlyMoved: recentlyMovedItemID == item.id
+                )
+            }
+            .buttonStyle(.plain)
         }
-        .buttonStyle(.plain)
         .draggable(LineItemDragPayload(itemID: item.id)) {
             // Lift preview: the row itself, so what you pick up looks like what
             // you grabbed. Width is bounded because the preview is laid out
@@ -742,6 +789,18 @@ struct ReportDetailView: View {
                 }
             }
         }
+    }
+
+    /// Item numbers are positional, so this renumbers later items. The reorder
+    /// audit is deliberately not reused: its sheet's "Cancel" undoes by restoring
+    /// sort orders, which cannot bring a deleted item back.
+    private func confirmDelete(_ item: FieldReportItem) {
+        itemPendingDelete = nil
+        swipeOpenItemID = nil
+        withAnimation(.snappy) {
+            SyncService.shared.deleteItem(item, modelContext: modelContext)
+        }
+        SyncService.shared.triggerSync()
     }
 
     /// `insertingAt` is the index of the row that was dropped on, or nil when
@@ -1334,6 +1393,85 @@ private struct OpenItemReviewCard: View {
         .overlay(
             RoundedRectangle(cornerRadius: 10, style: .continuous)
                 .stroke(FAColor.borderGray, lineWidth: 1)
+        )
+    }
+}
+
+// MARK: - Swipe to delete
+
+/// Reveals a red Delete button behind a row on a left swipe. The rows live in a
+/// plain VStack (not a `List`), so `.swipeActions` isn't available. The drag is
+/// a `simultaneousGesture` that only engages when the motion is predominantly
+/// horizontal, so vertical scrolling, the long-press drag-and-drop and the
+/// row's NavigationLink tap are left alone.
+private struct SwipeToDeleteRow<Content: View>: View {
+    @Binding var isOpen: Bool
+    let onDelete: () -> Void
+    @ViewBuilder let content: () -> Content
+
+    private let revealWidth: CGFloat = 88
+
+    /// The in-flight drag. `@GestureState`, not `@State`: a drag that is
+    /// cancelled rather than ended (the long-press drag-and-drop taking over,
+    /// the ScrollView claiming the touch) never calls `onEnded`, and plain
+    /// state would leave the row stuck half-open with a stale direction lock.
+    private struct DragState {
+        var isHorizontal: Bool?
+        var translation: CGFloat = 0
+    }
+    @GestureState(resetTransaction: Transaction(animation: .snappy)) private var drag = DragState()
+
+    private var offset: CGFloat {
+        let base: CGFloat = isOpen ? -revealWidth : 0
+        guard drag.isHorizontal == true else { return base }
+        return min(0, max(-revealWidth * 1.4, base + drag.translation))
+    }
+
+    var body: some View {
+        ZStack(alignment: .trailing) {
+            Button(role: .destructive) {
+                onDelete()
+            } label: {
+                VStack(spacing: 4) {
+                    Image(systemName: "trash")
+                    Text("Delete").font(.caption.weight(.semibold))
+                }
+                .foregroundStyle(.white)
+                .frame(width: revealWidth)
+                .frame(maxHeight: .infinity)
+                .background(Color.red, in: RoundedRectangle(cornerRadius: 12))
+            }
+            .buttonStyle(.plain)
+            .opacity(offset < 0 ? 1 : 0)
+            .accessibilityHidden(!isOpen)
+
+            content()
+                .offset(x: offset)
+                .overlay {
+                    // While open, a tap anywhere on the row closes it instead of
+                    // navigating.
+                    if isOpen {
+                        Color.clear
+                            .contentShape(Rectangle())
+                            .offset(x: offset)
+                            .onTapGesture { isOpen = false }
+                    }
+                }
+        }
+        .animation(.snappy, value: isOpen)
+        .simultaneousGesture(
+            DragGesture(minimumDistance: 20)
+                .updating($drag) { value, state, _ in
+                    if state.isHorizontal == nil {
+                        state.isHorizontal = abs(value.translation.width) > abs(value.translation.height)
+                    }
+                    state.translation = value.translation.width
+                }
+                .onEnded { value in
+                    guard abs(value.translation.width) > abs(value.translation.height) else { return }
+                    let base: CGFloat = isOpen ? -revealWidth : 0
+                    isOpen = base + value.translation.width < -revealWidth / 2
+                }
         )
     }
 }

@@ -19,6 +19,7 @@
 //
 
 import CoreLocation
+import PhotosUI
 import SwiftData
 import SwiftUI
 
@@ -43,26 +44,50 @@ struct LineItemCaptureView: View {
     /// result (DictationButton.apply(_:) replaces the whole field).
     @State private var isDictatingTitle = false
     @State private var isDictatingDescription = false
+    @State private var showingLibraryPicker = false
+    @State private var libraryPickerItems: [PhotosPickerItem] = []
+    @State private var showingMyPhotos = false
+    @State private var confirmingDeleteItem = false
+    /// Set before the item is deleted so nothing (touch(), bindings, title) reads
+    /// or writes the dead model while the screen dismisses.
+    @State private var isDeleted = false
+
+    /// Deleted here, or deleted underneath this screen - e.g. a pull's
+    /// remote-delete pass removing an item another phone deleted while this
+    /// one had it open. Reading properties of a deleted SwiftData model can
+    /// trap, so nothing below touches `item` once this is true.
+    private var isGone: Bool {
+        isDeleted || item.isDeleted || item.modelContext == nil
+    }
+    @Environment(\.dismiss) private var dismiss
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 20) {
-                titleCard
-                openItemToggleCard
-                locationReferenceSection
-                locationDetailCard
-                descriptionPhotoSection
-                descriptionCard
+        Group {
+            if isGone {
+                Color.clear
+            } else {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 20) {
+                        titleCard
+                        openItemToggleCard
+                        locationReferenceSection
+                        locationDetailCard
+                        descriptionPhotoSection
+                        descriptionCard
+                        deleteItemButton
+                    }
+                    .padding(16)
+                }
             }
-            .padding(16)
         }
         .background(Color(uiColor: .systemGroupedBackground).ignoresSafeArea())
-        .navigationTitle(item.title.isEmpty ? "New Item" : item.title)
+        .navigationTitle(isGone ? "" : (item.title.isEmpty ? "New Item" : item.title))
         .navigationBarTitleDisplayMode(.inline)
         .onAppear { LocationWeatherService.shared.requestLocation() }
         .fullScreenCover(isPresented: $showingCamera) {
             // Description photos only - the location slot has no camera path.
             CameraCaptureView { result in
+                PhotoArchiveService.recordCameraCapture(result.images)
                 addPhotos(result.images, to: .description)
                 // A voice note dictated inside the camera has to land somewhere,
                 // otherwise recording one and tapping "Use N Photos" silently
@@ -70,6 +95,35 @@ struct LineItemCaptureView: View {
                 // field this screen's own dictation button writes to.
                 appendToDescription(result.transcript)
             }
+        }
+        .photosPicker(isPresented: $showingLibraryPicker, selection: $libraryPickerItems, matching: .images)
+        .onChange(of: libraryPickerItems) { _, picked in
+            guard !picked.isEmpty else { return }
+            libraryPickerItems = []
+            Task {
+                var images: [UIImage] = []
+                for pickerItem in picked {
+                    guard let data = try? await pickerItem.loadTransferable(type: Data.self),
+                          let image = UIImage(data: data) else { continue }
+                    images.append(image)
+                }
+                addPhotos(images, to: .description, tagGPS: false)
+            }
+        }
+        .sheet(isPresented: $showingMyPhotos) {
+            PhotoGalleryView(mode: .pick { images in
+                addPhotos(images, to: .description, tagGPS: false)
+            })
+        }
+        .alert("Delete this item?", isPresented: $confirmingDeleteItem) {
+            Button("Delete Item", role: .destructive) {
+                isDeleted = true
+                SyncService.shared.deleteItem(item, modelContext: modelContext)
+                dismiss()
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("This deletes the item and its photos. Later items are renumbered. This can't be undone.")
         }
         .navigationDestination(item: $pinPlacementProject) { project in
             FloorPlanPinPlacementView(item: item, project: project)
@@ -81,6 +135,14 @@ struct LineItemCaptureView: View {
                 }
             }
         }
+    }
+
+    private var deleteItemButton: some View {
+        Button { confirmingDeleteItem = true } label: {
+            Label("Delete Item", systemImage: "trash")
+        }
+        .buttonStyle(FAPrimaryButtonStyle(isDestructive: true))
+        .padding(.top, 8)
     }
 
     private var titleCard: some View {
@@ -237,9 +299,16 @@ struct LineItemCaptureView: View {
     }
 
     private var descriptionPhotoSection: some View {
-        photoSlotSection(title: "Description / Detail Photo(s)", slot: .description) {
-            showingCamera = true
-        }
+        photoSlotSection(
+            title: "Description / Detail Photo(s)",
+            slot: .description,
+            addLabel: "Add",
+            addMenu: AnyView(Group {
+                Button { showingCamera = true } label: { Label("Take Photo", systemImage: "camera") }
+                Button { showingLibraryPicker = true } label: { Label("Choose from Library", systemImage: "photo.on.rectangle") }
+                Button { showingMyPhotos = true } label: { Label("From My Photos", systemImage: "clock.arrow.circlepath") }
+            })
+        ) {}
     }
 
     private func photoSlotSection(
@@ -247,6 +316,7 @@ struct LineItemCaptureView: View {
         slot: PhotoSlot,
         addSystemImage: String = "camera.fill",
         addLabel: String = "Add",
+        addMenu: AnyView? = nil,
         onAdd: @escaping () -> Void
     ) -> some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -256,14 +326,18 @@ struct LineItemCaptureView: View {
                 onAdd: onAdd,
                 onDelete: { photo in deletePhoto(photo) },
                 addSystemImage: addSystemImage,
-                addLabel: addLabel
+                addLabel: addLabel,
+                addMenu: addMenu
             )
         }
     }
 
-    private func addPhotos(_ images: [UIImage], to slot: PhotoSlot) {
+    /// `tagGPS` is false for library / My Photos adds: they may have been shot
+    /// elsewhere, so stamping the current fix would be misleading.
+    private func addPhotos(_ images: [UIImage], to slot: PhotoSlot, tagGPS: Bool = true) {
+        guard !isGone else { return }
         guard !images.isEmpty else { return }
-        let location = LocationWeatherService.shared.lastLocation
+        let location = tagGPS ? LocationWeatherService.shared.lastLocation : nil
         var nextOrder = (item.photos(in: slot).map(\.sortOrder).max() ?? -1) + 1
         for image in images {
             guard let fileName = try? PhotoStorageService.save(image: image) else { continue }
@@ -284,6 +358,7 @@ struct LineItemCaptureView: View {
 
     /// Appends a transcript dictated in the camera to the item's description.
     private func appendToDescription(_ transcript: String) {
+        guard !isGone else { return }
         let trimmed = transcript.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         let existing = item.itemDescription ?? ""
@@ -291,15 +366,15 @@ struct LineItemCaptureView: View {
         touch()
     }
 
+    /// Through SyncService so the delete reaches the server - photos are
+    /// pulled now, so a local-only delete would come straight back.
     private func deletePhoto(_ photo: FieldReportItemPhoto) {
-        if let fileName = photo.localFileName {
-            PhotoStorageService.delete(fileName: fileName)
-        }
-        modelContext.delete(photo)
+        SyncService.shared.deletePhoto(photo, modelContext: modelContext)
         touch()
     }
 
     private func touch() {
+        guard !isGone else { return }
         item.updatedAt = .now
         if item.syncStatus == .synced { item.syncStatus = .pending }
         try? modelContext.save()

@@ -81,6 +81,8 @@ struct QuickCaptureFlowView: View {
             return
         }
 
+        PhotoArchiveService.recordCameraCapture(result.images)
+
         let nextSequence = (report.items.map(\.localSequenceNumber).max() ?? 0) + 1
         let newItem = FieldReportItem(
             report: report,

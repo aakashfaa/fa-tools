@@ -70,7 +70,7 @@ enum PhotoStorageService {
     /// `kCGImageSourceCreateThumbnailWithTransform: true` is required: photos
     /// downloaded from Supabase Storage came from other clients and may carry
     /// an EXIF orientation tag, and without it they'd export rotated.
-    static func downsampledJPEG(data: Data, maxPixel: CGFloat, quality: CGFloat) -> Data? {
+    nonisolated static func downsampledJPEG(data: Data, maxPixel: CGFloat, quality: CGFloat) -> Data? {
         guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
         let thumbnailOptions: [CFString: Any] = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,

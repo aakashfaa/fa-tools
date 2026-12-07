@@ -275,13 +275,11 @@ struct FloorPlanPinPlacementView: View {
                 // Clear the item's current reference(s) first - only once the new
                 // snippet is safely on disk, so a failed render above can never
                 // leave the item with nothing. Same delete path as
-                // LineItemCaptureView.deletePhoto: drop the local file too, or
-                // it outlives its record.
+                // LineItemCaptureView.deletePhoto (SyncService.deletePhoto): the
+                // local file goes too, and the server row - otherwise the next
+                // pull would bring the replaced reference back.
                 for existing in item.photos(in: .location) {
-                    if let existingFileName = existing.localFileName {
-                        PhotoStorageService.delete(fileName: existingFileName)
-                    }
-                    modelContext.delete(existing)
+                    SyncService.shared.deletePhoto(existing, modelContext: modelContext)
                 }
 
                 // Same construction as LineItemCaptureView.addPhotos, plus the

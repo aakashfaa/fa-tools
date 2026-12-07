@@ -147,7 +147,7 @@ private final class DocxBodyBuilder {
                 }
                 previousLevelName = item.levelName
             }
-            xml += await itemBlock(item: item, reportDisplayNumber: report.displayNumber)
+            xml += await itemBlock(item: item, reportDisplayNumber: report.displayNumber, photoSize: report.photoSize)
             xml += DocxParagraph.make("", spacingAfterTwips: 80)
         }
 
@@ -277,17 +277,23 @@ private final class DocxBodyBuilder {
     /// navy bar (a one-column table so it prints full-width and boxed the
     /// same way), inserted ahead of the first item of each level. Also used
     /// for the synthetic "UNASSIGNED" heading - see `levelHeadingText`.
+    ///
+    /// Both the bar and the spacer paragraph after it keep-with-next, so the
+    /// chain reaches the item's own header row and a heading can never be
+    /// left alone at the foot of a page - the PDF gets the same guarantee by
+    /// riding the heading inside the item's first segment.
     private func levelHeadingBlock(_ levelName: String) -> String {
         let width = DocxLayout.metaGridColumns.reduce(0, +)
         let barCell = DocxTableCell.make(
             contentXML: DocxParagraph.simpleText(
                 levelName.uppercased(),
-                style: RunStyle(font: DocxFont.arial, sizeHalfPoints: DocxFont.barLabelSize, color: DocxColor.white, bold: true)
+                style: RunStyle(font: DocxFont.arial, sizeHalfPoints: DocxFont.barLabelSize, color: DocxColor.white, bold: true),
+                keepNext: true
             ),
             style: DocxCellStyle(widthTwips: width, fillColor: DocxColor.navy)
         )
-        let table = DocxTable.make(gridColumnsTwips: [width], rowsXML: DocxTableRow.make(cellsXML: barCell))
-        return table + DocxParagraph.make("", spacingAfterTwips: 80)
+        let table = DocxTable.make(gridColumnsTwips: [width], rowsXML: DocxTableRow.make(cellsXML: barCell, cantSplit: true))
+        return table + DocxParagraph.make("", spacingAfterTwips: 80, keepNext: true)
     }
 
     /// Decides what heading text, if any, should precede an item with this
@@ -303,9 +309,21 @@ private final class DocxBodyBuilder {
         return hasEmittedLevelHeading ? "UNASSIGNED" : nil
     }
 
-    private func itemBlock(item: FieldReportItem, reportDisplayNumber: String) async -> String {
+    /// One line item as one table:
+    ///
+    ///   row 1        ITEM | number | title       (repeating header row)
+    ///   row 2        location note | description (omitted when both blank)
+    ///   rows 3...    location photos | description photo row 0, 1, 2 ...
+    ///
+    /// Every packed description photo row (ReportPhotoLayout.rows - the same
+    /// packing the preview/PDF uses) is its own `cantSplit` table row, so Word
+    /// can break a long item's page BETWEEN photo rows but never through a
+    /// photo, and the ITEM header row repeats at the top of the continuation.
+    /// Header and text rows keep-with-next so neither is stranded at the foot
+    /// of a page away from the first photo row.
+    private func itemBlock(item: FieldReportItem, reportDisplayNumber: String, photoSize: ReportPhotoSize) async -> String {
         let cols = DocxLayout.itemGridColumns
-        // Rows 2 and 3 merge the four grid columns into the 20/80 location +
+        // Rows 2+ merge the four grid columns into the 20/80 location +
         // description split; row 1 merges them differently (see DocxSpec).
         let locationWidth = DocxLayout.itemLocationColumnWidth
         let descriptionWidth = DocxLayout.itemDescriptionColumnWidth
@@ -314,27 +332,30 @@ private final class DocxBodyBuilder {
         let itemLabelCell = DocxTableCell.make(
             contentXML: DocxParagraph.simpleText(
                 "ITEM",
-                style: RunStyle(font: DocxFont.arial, sizeHalfPoints: DocxFont.barLabelSize, color: DocxColor.white, bold: true)
+                style: RunStyle(font: DocxFont.arial, sizeHalfPoints: DocxFont.barLabelSize, color: DocxColor.white, bold: true),
+                keepNext: true
             ),
             style: DocxCellStyle(widthTwips: cols[0], fillColor: DocxColor.accentOrange)
         )
         let numberCell = DocxTableCell.make(
             contentXML: DocxParagraph.simpleText(
                 item.displayNumber(reportDisplayNumber: reportDisplayNumber),
-                style: RunStyle(font: DocxFont.arial, sizeHalfPoints: DocxFont.itemNumberTitleSize, color: DocxColor.navy, bold: true)
+                style: RunStyle(font: DocxFont.arial, sizeHalfPoints: DocxFont.itemNumberTitleSize, color: DocxColor.navy, bold: true),
+                keepNext: true
             ),
             style: DocxCellStyle(widthTwips: cols[1] + cols[2], gridSpan: 2, fillColor: DocxColor.lightGrayFill)
         )
         let titleCell = DocxTableCell.make(
             contentXML: DocxParagraph.simpleText(
                 item.title,
-                style: RunStyle(font: DocxFont.arial, sizeHalfPoints: DocxFont.itemNumberTitleSize, color: DocxColor.navy, bold: true)
+                style: RunStyle(font: DocxFont.arial, sizeHalfPoints: DocxFont.itemNumberTitleSize, color: DocxColor.navy, bold: true),
+                keepNext: true
             ),
             style: DocxCellStyle(widthTwips: cols[3], fillColor: DocxColor.lightGrayFill)
         )
-        let row1 = DocxTableRow.make(cellsXML: itemLabelCell + numberCell + titleCell, cantSplit: true)
+        let row1 = DocxTableRow.make(cellsXML: itemLabelCell + numberCell + titleCell, cantSplit: true, repeatsAsHeader: true)
 
-        // One decision for rows 2 and 3, taken from the property
+        // One decision for every body row, taken from the property
         // ReportPreviewView reads too (FieldReportItem.showsLocationColumn -
         // see it for what "has a map" means and why). Deliberately shared
         // rather than re-derived per row: two independent gates could disagree
@@ -355,111 +376,186 @@ private final class DocxBodyBuilder {
                 let locationCell = DocxTableCell.make(
                     contentXML: DocxParagraph.simpleText(
                         locationText,
-                        style: RunStyle(font: DocxFont.arial, sizeHalfPoints: DocxFont.smallLabelSize, color: DocxColor.midGray, bold: true)
+                        style: RunStyle(font: DocxFont.arial, sizeHalfPoints: DocxFont.smallLabelSize, color: DocxColor.midGray, bold: true),
+                        keepNext: true
                     ),
                     style: DocxCellStyle(widthTwips: locationWidth, gridSpan: 2)
                 )
                 let descriptionCell = DocxTableCell.make(
-                    contentXML: DocxParagraph.simpleText(descriptionText, style: descriptionTextStyle),
+                    contentXML: DocxParagraph.simpleText(descriptionText, style: descriptionTextStyle, keepNext: true),
                     style: DocxCellStyle(widthTwips: descriptionWidth, gridSpan: 2)
                 )
                 row2 = DocxTableRow.make(cellsXML: locationCell + descriptionCell, cantSplit: true)
             } else {
                 let descriptionCell = DocxTableCell.make(
-                    contentXML: DocxParagraph.simpleText(descriptionText, style: descriptionTextStyle),
+                    contentXML: DocxParagraph.simpleText(descriptionText, style: descriptionTextStyle, keepNext: true),
                     style: DocxCellStyle(widthTwips: fullWidth, gridSpan: 4)
                 )
                 row2 = DocxTableRow.make(cellsXML: descriptionCell, cantSplit: true)
             }
         }
 
-        let row3: String
-        if showsLocationColumn {
-            let locationPhotosXML = await photoCellParagraph(
-                photos: item.photos(in: .location),
-                availableWidthTwips: locationWidth,
-                placeholder: "[Insert site photo]"
-            )
-            let descriptionPhotosXML = await photoCellParagraph(
-                photos: item.photos(in: .description),
-                availableWidthTwips: descriptionWidth,
-                placeholder: "[Insert site photo / detail photo]"
-            )
-            let locationPhotoCell = DocxTableCell.make(
-                contentXML: locationPhotosXML,
-                style: DocxCellStyle(
-                    widthTwips: locationWidth,
-                    gridSpan: 2,
-                    fillColor: DocxColor.nearWhiteFill,
-                    border: .dashed(color: DocxColor.dashedBorderGray),
-                    verticalAlignment: "center"
-                )
-            )
-            let descriptionPhotoCell = DocxTableCell.make(
-                contentXML: descriptionPhotosXML,
-                style: DocxCellStyle(
-                    widthTwips: descriptionWidth,
-                    gridSpan: 2,
-                    fillColor: DocxColor.nearWhiteFill,
-                    border: .dashed(color: DocxColor.dashedBorderGray),
-                    verticalAlignment: "center"
-                )
-            )
-            row3 = DocxTableRow.make(cellsXML: locationPhotoCell + descriptionPhotoCell, cantSplit: true)
+        // Description photos, packed into rows by height exactly as the
+        // preview packs them. U - the unit every ReportPhotoLayout fraction is
+        // measured in - is the item table's full width; the column fractions
+        // (0.78 / 0.98 of U) sit just inside the cells' usable widths once the
+        // 100-twip left/right cell margins come off (7979 / 10024 twips).
+        let unitTwips = CGFloat(fullWidth)
+        let columnFraction = ReportPhotoLayout.columnFraction(showsLocationColumn: showsLocationColumn)
+        let descriptionPhotos = await embeddedPhotos(item.photos(in: .description))
+        let packedRows = ReportPhotoLayout.rows(
+            aspectRatios: descriptionPhotos.map(\.aspectRatio),
+            size: photoSize,
+            columnFraction: columnFraction
+        )
+        let descriptionRowParagraphs: [String]
+        if packedRows.isEmpty {
+            descriptionRowParagraphs = [
+                item.photos(in: .description).isEmpty
+                    ? placeholderParagraph("[Insert site photo / detail photo]")
+                    : DocxParagraph.make("")
+            ]
         } else {
-            // Nothing to say about this item's location - drop the column
-            // entirely rather than showing a dashed placeholder that nothing
-            // could ever fill; the description photo(s) take the full row width.
-            let descriptionPhotosXML = await photoCellParagraph(
-                photos: item.photos(in: .description),
-                availableWidthTwips: fullWidth,
-                placeholder: "[Insert site photo / detail photo]"
-            )
-            let descriptionPhotoCell = DocxTableCell.make(
-                contentXML: descriptionPhotosXML,
-                style: DocxCellStyle(
-                    widthTwips: fullWidth,
-                    gridSpan: 4,
-                    fillColor: DocxColor.nearWhiteFill,
-                    border: .dashed(color: DocxColor.dashedBorderGray),
-                    verticalAlignment: "center"
+            descriptionRowParagraphs = packedRows.map { indices in
+                let rowPhotos = indices.map { descriptionPhotos[$0] }
+                let geometry = ReportPhotoLayout.rowGeometry(
+                    aspectRatios: rowPhotos.map(\.aspectRatio),
+                    size: photoSize,
+                    columnFraction: columnFraction
                 )
-            )
-            row3 = DocxTableRow.make(cellsXML: descriptionPhotoCell, cantSplit: true)
+                let heightEMU = EMU.fromTwips(Int((geometry.height * unitTwips).rounded()))
+                // Images on one line separated by a single plain space - the
+                // packer budgets gapFraction*U (~80 twips) per gap, comfortably
+                // more than a 9pt space, so a packed row never wraps in Word.
+                let drawings = zip(rowPhotos, geometry.widths).map { photo, widthFraction in
+                    DocxImage.inlineDrawing(
+                        relID: photo.relID,
+                        widthEMU: EMU.fromTwips(Int((widthFraction * unitTwips).rounded())),
+                        heightEMU: heightEMU,
+                        docPrID: docPrCounter.next()
+                    )
+                }
+                return DocxParagraph.make(drawings.joined(separator: DocxRun.text(" ", style: .bodyText)))
+            }
         }
 
-        return DocxTable.make(gridColumnsTwips: cols, rowsXML: row1 + row2 + row3)
+        // Location photos stack one per paragraph at the location column's full
+        // usable width; the column is too narrow (20%) to share a line.
+        var locationCellXML = ""
+        if showsLocationColumn {
+            let locationPhotos = await embeddedPhotos(item.photos(in: .location))
+            let usableWidthTwips = CGFloat(locationWidth - 2 * DocxCellMargins.standard.horizontalTwips)
+            if locationPhotos.isEmpty {
+                locationCellXML = item.photos(in: .location).isEmpty
+                    ? placeholderParagraph("[Insert site photo]")
+                    : DocxParagraph.make("")
+            } else {
+                locationCellXML = locationPhotos.enumerated().map { index, photo in
+                    let drawing = DocxImage.inlineDrawing(
+                        relID: photo.relID,
+                        widthEMU: EMU.fromTwips(Int(usableWidthTwips.rounded())),
+                        heightEMU: EMU.fromTwips(Int((usableWidthTwips / photo.aspectRatio).rounded())),
+                        docPrID: docPrCounter.next()
+                    )
+                    // Same small seam as between description rows.
+                    return DocxParagraph.make(drawing, spacingAfterTwips: index < locationPhotos.count - 1 ? 80 : nil)
+                }.joined()
+            }
+        }
+
+        var photoRows = ""
+        let lastRow = descriptionRowParagraphs.count - 1
+        for (rowIndex, paragraph) in descriptionRowParagraphs.enumerated() {
+            // The stacked rows read as ONE dashed, padded band: no dashed line
+            // between them, full padding only on the band's outer edges, and a
+            // half-padding on each side of a seam so rows sit ~80 twips apart.
+            var edges: DocxCellEdges = [.left, .right]
+            if rowIndex == 0 { edges.insert(.top) }
+            if rowIndex == lastRow { edges.insert(.bottom) }
+            let margins = DocxCellMargins(
+                topTwips: rowIndex == 0 ? DocxCellMargins.standard.topTwips : 40,
+                bottomTwips: rowIndex == lastRow ? DocxCellMargins.standard.bottomTwips : 40,
+                horizontalTwips: DocxCellMargins.standard.horizontalTwips
+            )
+            func photoCellStyle(width: Int, gridSpan: Int, verticalAlignment: String, merge: DocxVerticalMerge? = nil) -> DocxCellStyle {
+                DocxCellStyle(
+                    widthTwips: width,
+                    gridSpan: gridSpan,
+                    fillColor: DocxColor.nearWhiteFill,
+                    border: .dashed(color: DocxColor.dashedBorderGray),
+                    borderEdges: edges,
+                    margins: margins,
+                    verticalAlignment: verticalAlignment,
+                    verticalMerge: merge
+                )
+            }
+
+            var cells = ""
+            if showsLocationColumn {
+                // One vertically merged location cell beside all the photo
+                // rows (restart here, continue below), so the location photos
+                // sit beside the first description row instead of forcing it
+                // to their height. A lone row keeps the reference's centering.
+                let merge: DocxVerticalMerge? = lastRow == 0 ? nil : (rowIndex == 0 ? .restart : .continue)
+                cells += DocxTableCell.make(
+                    contentXML: rowIndex == 0 ? locationCellXML : DocxParagraph.make(""),
+                    style: photoCellStyle(
+                        width: locationWidth,
+                        gridSpan: 2,
+                        verticalAlignment: lastRow == 0 ? "center" : "top",
+                        merge: merge
+                    )
+                )
+                cells += DocxTableCell.make(
+                    contentXML: paragraph,
+                    style: photoCellStyle(width: descriptionWidth, gridSpan: 2, verticalAlignment: "center")
+                )
+            } else {
+                // Nothing to say about this item's location - drop the column
+                // entirely rather than showing a dashed placeholder that nothing
+                // could ever fill; the description photos take the full row.
+                cells += DocxTableCell.make(
+                    contentXML: paragraph,
+                    style: photoCellStyle(width: fullWidth, gridSpan: 4, verticalAlignment: "center")
+                )
+            }
+            photoRows += DocxTableRow.make(cellsXML: cells, cantSplit: true)
+        }
+
+        return DocxTable.make(gridColumnsTwips: cols, rowsXML: row1 + row2 + photoRows)
     }
 
-    /// `availableWidthTwips` is the FULL cell width, not a pre-halved value - a
-    /// single photo gets the whole row rather than being stuck at half width
-    /// forever (the previous hardcoded `/2` made a lone photo print small no
-    /// matter what). Two photos share the row at half each; three or more
-    /// still divide by 2, so the extras wrap onto their own row within the
-    /// same cell - Word/Pages wrap inline drawings automatically once a line's
-    /// images exceed its width, so "stack if multiple" falls out for free.
-    private func photoCellParagraph(photos: [FieldReportItemPhoto], availableWidthTwips: Int, placeholder: String) async -> String {
-        guard !photos.isEmpty else {
-            return DocxParagraph.simpleText(
-                placeholder,
-                style: RunStyle(font: DocxFont.arial, sizeHalfPoints: DocxFont.bodyTextSize, color: DocxColor.midGray),
-                alignment: "center"
-            )
-        }
-        let perImageDivisor = min(photos.count, 2)
-        let maxWidthEMU = EMU.fromTwips((availableWidthTwips - 300) / perImageDivisor)
-        var runsXML = ""
+    private func placeholderParagraph(_ text: String) -> String {
+        DocxParagraph.simpleText(
+            text,
+            style: RunStyle(font: DocxFont.arial, sizeHalfPoints: DocxFont.bodyTextSize, color: DocxColor.midGray),
+            alignment: "center"
+        )
+    }
+
+    private struct EmbeddedPhoto {
+        let relID: String
+        /// Width / height of the bytes actually embedded, so the printed frame
+        /// matches the picture and nothing is stretched.
+        let aspectRatio: CGFloat
+    }
+
+    /// Embeds each photo that has bytes available (local or Storage), in order;
+    /// photos with no bytes anywhere are skipped, as before.
+    private func embeddedPhotos(_ photos: [FieldReportItemPhoto]) async -> [EmbeddedPhoto] {
+        var result: [EmbeddedPhoto] = []
         for photo in photos {
             guard let data = await imageData(for: photo) else { continue }
             // Full-res originals (up to ~6MB each) are never embedded as-is - a
-            // 30-photo report would otherwise be ~100MB. Printed width never
-            // exceeds ~1380px at 200dpi, so this is lossless in practice.
+            // 30-photo report would otherwise be ~100MB. Even a Large photo
+            // prints well under ~1400px at 200dpi, so this is lossless in practice.
             let exportData = PhotoStorageService.downsampledJPEG(data: data, maxPixel: 1400, quality: 0.65) ?? data
-            let pixelSize = UIImage(data: exportData)?.size ?? CGSize(width: 4, height: 3)
+            let pixelSize = UIImage(data: exportData)?.size ?? .zero
+            let aspect = pixelSize.height > 0 ? pixelSize.width / pixelSize.height : ReportPhotoLayout.defaultAspectRatio
             let relID = images.addImage(data: exportData, fileExtension: "jpg")
-            runsXML += DocxImage.inlineDrawing(relID: relID, pixelSize: pixelSize, maxWidthEMU: maxWidthEMU, docPrID: docPrCounter.next())
+            result.append(EmbeddedPhoto(relID: relID, aspectRatio: ReportPhotoLayout.sanitized(aspect)))
         }
-        return DocxParagraph.make(runsXML)
+        return result
     }
 
     private func openItemsHeading(_ text: String) -> String {

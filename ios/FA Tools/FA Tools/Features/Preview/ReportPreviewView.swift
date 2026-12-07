@@ -2,30 +2,52 @@
 //  ReportPreviewView.swift
 //  FA Tools
 //
-//  Mobile-adapted approximation of the branded template for on-device review
-//  before export. The pixel-exact deliverable is the generated .docx
-//  (DocxTemplateBuilder) - this screen just needs to evoke the same
-//  structure/branding so the user can sanity-check content before sending.
+//  Report preview. The screen displays the *actual generated PDF* (PDFKit),
+//  so what the user reviews is exactly what "Export as PDF" produces - same
+//  blocks, same page packing, same resolved images.
 //
-//  This screen's content is also the source of the PDF export: `previewBlocks`
-//  is the single description of the document, consumed both by the ScrollView
-//  below and by PDFExportService, so the on-screen preview and the .pdf can't
-//  drift apart. See PDFExportService for why the blocks are split up the way
-//  they are (page packing) and why images have to be resolved first.
+//  `previewBlocks` is the single description of the document. Its SwiftUI
+//  views are never drawn on screen directly: they are the PDF renderer's
+//  input, consumed by PDFExportService (ImageRenderer onto US-Letter pages,
+//  with margins, pagination and "(cont.)" headers). The Word export is a
+//  separate builder (DocxTemplateBuilder) with an equivalent layout.
+//
+//  Images are resolved once per screen appearance and reused; changing the
+//  photo size only re-runs layout. Overlapping generations are guarded so the
+//  latest one wins, and the previous document stays visible meanwhile.
+//
+//  Item photos are laid out by ReportPhotoLayout (fixed height per report
+//  photo size, packed into rows) - the same packing DocxTemplateBuilder uses.
 //
 
+import OSLog
+import PDFKit
+import SwiftData
 import SwiftUI
 
 struct ReportPreviewView: View {
     let report: FieldReport
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.modelContext) private var modelContext
     /// Non-nil while an export is running; also identifies which button shows the
     /// spinner. Both formats share this one loading/error state.
     @State private var exportingFormat: ExportFormat?
     @State private var exportedFileURL: URL?
     @State private var showingShareSheet = false
     @State private var exportError: String?
+
+    // PDF preview state.
+    @State private var document: PDFDocument?
+    /// Bytes behind `document`, and the photo size they were laid out for, so
+    /// "Export as PDF" can reuse them instead of rendering again.
+    @State private var documentData: Data?
+    @State private var documentSize: ReportPhotoSize?
+    @State private var isGenerating = false
+    @State private var renderError: String?
+    @State private var generationID = 0
+    /// Rasters don't depend on photo size: resolved once per appearance.
+    @State private var imagesTask: Task<ReportPreviewImages, Never>?
 
     private var isExporting: Bool { exportingFormat != nil }
 
@@ -36,13 +58,29 @@ struct ReportPreviewView: View {
 
     var body: some View {
         NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 0) {
-                    ForEach(previewBlocks(images: .unresolved)) { $0.content }
+            ZStack {
+                Color(white: 0.85)
+                if let document {
+                    PDFDocumentView(document: document)
                 }
-                .padding(.bottom, 24)
+                if document == nil, let renderError, !isGenerating {
+                    VStack(spacing: 12) {
+                        Text(renderError)
+                            .font(FATextStyle.caption)
+                            .foregroundStyle(FAColor.destructive)
+                            .multilineTextAlignment(.center)
+                        Button("Retry") { Task { await generatePreview() } }
+                            .buttonStyle(FASecondaryButtonStyle())
+                    }
+                    .padding()
+                } else if isGenerating {
+                    ProgressView()
+                        .padding(16)
+                        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 10))
+                }
             }
-            .background(Color.white)
+            .ignoresSafeArea(edges: .horizontal)
+            .task(id: report.photoSize) { await generatePreview() }
             .navigationTitle("Preview")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -50,10 +88,34 @@ struct ReportPreviewView: View {
                     Button("Close") { dismiss() }
                 }
             }
+            .safeAreaInset(edge: .top) {
+                // Pinned under the nav bar rather than buried in the scroll
+                // content: it's the one layout knob, and the preview below
+                // regenerates the PDF as it changes.
+                HStack(spacing: 12) {
+                    Text("Photo size")
+                        .font(FATextStyle.label)
+                        .foregroundStyle(FAColor.navy)
+                    Picker("Photo size", selection: photoSizeBinding) {
+                        ForEach(ReportPhotoSize.allCases) { size in
+                            Text(size.label).tag(size)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                }
+                .padding(.horizontal)
+                .padding(.vertical, 8)
+                .background(.ultraThinMaterial)
+            }
             .safeAreaInset(edge: .bottom) {
                 // Both formats are first-class, so both are on screen: one tap
                 // exports, with no format picker in between.
                 VStack(spacing: 8) {
+                    if document != nil, let renderError {
+                        Text(renderError)
+                            .font(FATextStyle.caption)
+                            .foregroundStyle(FAColor.destructive)
+                    }
                     if let exportError {
                         Text(exportError)
                             .font(FATextStyle.caption)
@@ -94,10 +156,23 @@ struct ReportPreviewView: View {
         }
     }
 
-    /// The document, as the ordered atomic blocks both surfaces draw. Neither
-    /// branch below is aware of *which* surface is rendering: the ScrollView
-    /// concatenates the blocks, PDFExportService packs them onto pages. Anything
-    /// added here therefore shows up in both places by construction.
+    /// The photo size is a per-report setting that syncs like any other edit,
+    /// so changing it marks the report dirty and nudges a sync.
+    private var photoSizeBinding: Binding<ReportPhotoSize> {
+        Binding(
+            get: { report.photoSize },
+            set: { newValue in
+                guard newValue != report.photoSize else { return }
+                report.photoSize = newValue
+                report.updatedAt = .now
+                if report.syncStatus == .synced { report.syncStatus = .pending }
+                try? modelContext.save()
+                SyncService.shared.triggerSync()
+            }
+        )
+    }
+
+    /// The document, as the ordered blocks PDFExportService packs onto pages.
     private func previewBlocks(images: ReportPreviewImages) -> [PreviewBlock] {
         var blocks: [PreviewBlock] = []
 
@@ -117,8 +192,9 @@ struct ReportPreviewView: View {
             blocks.append(PreviewBlock(id: "generalNotes") { generalNotesSection(notes) })
         }
 
-        // The divider that opens the item list rides along with the first item, so
-        // a page break can't strand a bare orange bar at the foot of a page.
+        // The divider that opens the item list - and any level heading - rides
+        // along inside its item's first segment, so a page break can't strand
+        // a bare orange bar or a heading at the foot of a page.
         let items = report.sortedItems
         if items.isEmpty {
             blocks.append(PreviewBlock(id: "itemsDivider") { divider })
@@ -134,28 +210,39 @@ struct ReportPreviewView: View {
         // levels stays bar-free.
         var previousLevelName: String?? = nil
         var hasEmittedLevelHeading = false
+        let photoSize = report.photoSize
         for (index, item) in items.enumerated() {
+            var headingText: String?
             if report.includeFloorReferences {
-                if let headingText = levelHeadingText(
+                headingText = levelHeadingText(
                     for: item.levelName,
                     previousLevelName: previousLevelName,
                     hasEmittedLevelHeading: hasEmittedLevelHeading
-                ) {
-                    blocks.append(PreviewBlock(id: "level-\(item.id)") { levelHeadingBar(headingText) })
-                    if item.levelName != nil { hasEmittedLevelHeading = true }
-                }
+                )
+                if headingText != nil, item.levelName != nil { hasEmittedLevelHeading = true }
                 previousLevelName = item.levelName
             }
-            blocks.append(PreviewBlock(id: "item-\(item.id)") {
-                VStack(alignment: .leading, spacing: 0) {
-                    if index == 0 { divider }
-                    LineItemPreviewBlock(
-                        item: item,
-                        reportDisplayNumber: report.displayNumber,
-                        images: images
-                    )
-                }
-            })
+            let showsDivider = index == 0
+            let leading: AnyView? = (showsDivider || headingText != nil)
+                ? AnyView(VStack(spacing: 0) {
+                    if showsDivider { divider }
+                    if let headingText { levelHeadingBar(headingText) }
+                })
+                : nil
+            let parts = LineItemPreviewParts(
+                item: item,
+                reportDisplayNumber: report.displayNumber,
+                images: images,
+                photoSize: photoSize
+            )
+            blocks.append(PreviewBlock(
+                id: "item-\(item.id)",
+                pdfBlock: .splittable(PDFSplittableBlock(
+                    segments: parts.segments(leading: leading),
+                    continuationHeader: parts.continuationHeader,
+                    closer: parts.closer
+                ))
+            ))
         }
 
         if !report.openAndReferencedItems.isEmpty {
@@ -342,13 +429,57 @@ struct ReportPreviewView: View {
         return try writeToTemporaryFile(data, pathExtension: "docx")
     }
 
-    /// Renders this screen's own blocks into a paginated Letter-size PDF. The
-    /// rasters are resolved first because the render pass is synchronous - see
-    /// PDFExportService.
+    /// Resolved rasters, shared by every generation of this appearance.
+    private func resolvedImages() async -> ReportPreviewImages {
+        if let imagesTask { return await imagesTask.value }
+        let task = Task { await PDFExportService.resolveImages(for: report) }
+        imagesTask = task
+        return await task.value
+    }
+
+    /// Lays the blocks out into PDF data for the current photo size (the same
+    /// call chain the export uses). Main-actor, synchronous render.
+    private func renderPDF() async -> Data? {
+        let resolveStart = Date()
+        let images = await resolvedImages()
+        await Task.yield()
+        let renderStart = Date()
+        let blocks = previewBlocks(images: images).map(\.pdfBlock)
+        let data = PDFExportService.pdfData(blocks: blocks)
+        PDFExportService.log.info("preview: images \(renderStart.timeIntervalSince(resolveStart), format: .fixed(precision: 2))s, render \(Date().timeIntervalSince(renderStart), format: .fixed(precision: 2))s, \(images.photos.count) photos, \(data?.count ?? 0) bytes")
+        return data
+    }
+
+    /// (Re)generates the on-screen PDF. The old document stays up until the
+    /// new one is ready; if a newer generation starts meanwhile, this one's
+    /// result is dropped.
+    private func generatePreview() async {
+        generationID += 1
+        let id = generationID
+        isGenerating = true
+        renderError = nil
+        await Task.yield()
+        let size = report.photoSize
+        let data = await renderPDF()
+        guard id == generationID else { return }
+        isGenerating = false
+        if let data, let doc = PDFDocument(data: data) {
+            documentData = data
+            documentSize = size
+            document = doc
+        } else {
+            renderError = "Couldn't render the preview: the pages couldn't be rendered."
+        }
+    }
+
+    /// Reuses the preview's bytes when they match the current photo size.
     private func pdfFile() async throws -> URL {
-        let images = await PDFExportService.resolveImages(for: report)
-        let blocks = previewBlocks(images: images).map(\.content)
-        guard let data = PDFExportService.pdfData(blocks: blocks) else {
+        let data: Data
+        if let documentData, documentSize == report.photoSize {
+            data = documentData
+        } else if let fresh = await renderPDF() {
+            data = fresh
+        } else {
             throw ExportError.pdfRenderFailed
         }
         return try writeToTemporaryFile(data, pathExtension: "pdf")
@@ -372,15 +503,51 @@ struct ReportPreviewView: View {
     }
 }
 
-/// One indivisible piece of the preview: drawn inline on screen, and kept whole on
-/// a single PDF page whenever it fits on one.
+/// One piece of the document, handed to PDFExportService for page packing
+/// (atomic, or - for a line item - splittable between its photo rows).
 private struct PreviewBlock: Identifiable {
     let id: String
-    let content: AnyView
+    let pdfBlock: PDFBlock
 
     init<Content: View>(id: String, @ViewBuilder content: () -> Content) {
         self.id = id
-        self.content = AnyView(content())
+        self.pdfBlock = .atomic(AnyView(content()))
+    }
+
+    init(id: String, pdfBlock: PDFBlock) {
+        self.id = id
+        self.pdfBlock = pdfBlock
+    }
+}
+
+/// PDFKit viewer: continuous vertical scroll, white pages with visible gaps
+/// on a gray background.
+private struct PDFDocumentView: UIViewRepresentable {
+    let document: PDFDocument
+
+    func makeUIView(context: Context) -> PDFView {
+        let view = PDFView()
+        view.displayMode = .singlePageContinuous
+        view.displayDirection = .vertical
+        view.autoScales = true
+        view.displaysPageBreaks = true
+        view.pageBreakMargins = UIEdgeInsets(top: 8, left: 8, bottom: 8, right: 8)
+        view.backgroundColor = UIColor(white: 0.85, alpha: 1)
+        view.pageShadowsEnabled = true
+        return view
+    }
+
+    func updateUIView(_ view: PDFView, context: Context) {
+        guard view.document !== document else { return }
+        // Keep the reading position across a regeneration.
+        var restore: (Int, CGPoint)?
+        if let old = view.document, let page = view.currentPage, let dest = view.currentDestination {
+            restore = (old.index(for: page), dest.point)
+        }
+        view.document = document
+        if let (index, point) = restore, let page = document.page(at: min(index, document.pageCount - 1)) {
+            view.go(to: PDFDestination(page: page, at: point))
+        }
     }
 }
 
@@ -389,9 +556,9 @@ private struct PreviewBlock: Identifiable {
 /// The location column takes `locationFraction` of the row's content width and
 /// the description column the rest; with a single subview (the collapsed,
 /// no-location case) that subview gets the whole width. The proportions - and
-/// therefore the width the description photo is drawn at - are the same ones
-/// DocxLayout.itemGridColumns encodes for the .docx, so the two surfaces print
-/// the same row. A plain HStack can't express this: `.frame(width:)` would need
+/// therefore the width the description photo rows are packed into - are the
+/// same ones DocxLayout.itemGridColumns encodes for the .docx, so the two
+/// surfaces print the same row. A plain HStack can't express this: `.frame(width:)` would need
 /// a container width nothing here knows, and flexible frames only ever split
 /// evenly.
 private struct ItemRowLayout: Layout {
@@ -414,8 +581,8 @@ private struct ItemRowLayout: Layout {
         let total = proposal.replacingUnspecifiedDimensions().width
         let widths = columnWidths(total: total, count: subviews.count)
         // Row height is whatever the tallest column needs at its own width -
-        // which is how the row grows to fit a description photo drawn at 80%
-        // (or 100%) of the row instead of boxing it into a fixed height.
+        // the location photo stack or the description photo row, whose
+        // heights both follow from their column widths (see PhotoRowLayout).
         let height = zip(subviews, widths)
             .map { $0.sizeThatFits(ProposedViewSize(width: $1, height: nil)).height }
             .max() ?? 0
@@ -435,15 +602,36 @@ private struct ItemRowLayout: Layout {
     }
 }
 
-private struct LineItemPreviewBlock: View {
+/// One line item's printable pieces, built for PDFExportService's splittable
+/// block: the item is a list of segments - segment 0 is everything down to
+/// (and including) the first description photo row, each later segment is
+/// one more photo row - so a page break can only ever fall *between* photo
+/// rows, never through a photo. Stacked with no spacing, the segments draw
+/// the exact same bordered box an unsplit item does; that stacked form is
+/// also what the on-screen preview shows.
+private struct LineItemPreviewParts {
     let item: FieldReportItem
     let reportDisplayNumber: String
     let images: ReportPreviewImages
+    let photoSize: ReportPhotoSize
+
+    /// Outer inset of the item box on the page, and the photo band's inner
+    /// padding. The vertical seam between stacked photo rows is `rowSeam`;
+    /// a continuation header and a closer each carry a strip of band so the
+    /// band still has its full padding where a page break cuts it.
+    private static let horizontalInset: CGFloat = 16
+    private static let verticalInset: CGFloat = 10
+    private static let bandPadding: CGFloat = 8
+    private static let rowSeam: CGFloat = 4
 
     /// Exactly the gate DocxBodyBuilder.itemBlock uses - one shared property, so
     /// this screen and the .docx can't disagree about whether an item keeps its
     /// location column or collapses to full-width description.
     private var showsLocationColumn: Bool { item.showsLocationColumn }
+
+    private var columnFraction: CGFloat {
+        ReportPhotoLayout.columnFraction(showsLocationColumn: showsLocationColumn)
+    }
 
     /// Blank means blank - an unfilled note prints as an empty cell, never a
     /// placeholder dash. Same trimming and same rule as DocxBodyBuilder.itemBlock.
@@ -455,131 +643,316 @@ private struct LineItemPreviewBlock: View {
         item.itemDescription?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
     }
 
-    var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 0) {
-                Text("ITEM")
-                    .font(FAFont.arial(11, bold: true))
-                    .foregroundStyle(.white)
-                    .padding(8)
-                    .frame(width: 70)
-                    .background(FAColor.accentOrange)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(item.displayNumber(reportDisplayNumber: reportDisplayNumber))
-                        .font(FAFont.arial(13, bold: true))
-                    if !item.title.isEmpty {
-                        Text(item.title).font(FAFont.arial(13, bold: true))
-                    }
-                }
-                .foregroundStyle(FAColor.navy)
-                .padding(8)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(FAColor.lightGrayFill)
-            }
+    private var displayNumber: String {
+        item.displayNumber(reportDisplayNumber: reportDisplayNumber)
+    }
 
-            // A row with neither note filled in isn't printed at all, rather
-            // than leaving an empty band under the item header.
-            if !locationText.isEmpty || !descriptionText.isEmpty {
-                ItemRowLayout {
-                    if showsLocationColumn {
-                        Text(locationText)
-                            .font(FAFont.arial(10, bold: true))
-                            .foregroundStyle(FAColor.midGray)
-                            .padding(8)
-                            .frame(maxWidth: .infinity, alignment: .leading)
+    /// Width/height a photo is laid out at. The PDF pass uses the resolved
+    /// raster itself (the same downsampled bytes the .docx embeds, so both
+    /// exports pack identical rows); a photo whose raster couldn't be resolved
+    /// falls back to its file header.
+    private func aspectRatio(of photo: FieldReportItemPhoto) -> CGFloat {
+        if let image = images.photos[photo.id], image.size.width > 0, image.size.height > 0 {
+            return ReportPhotoLayout.sanitized(image.size.width / image.size.height)
+        }
+        if let fileName = photo.localFileName,
+           let aspect = ReportPhotoLayout.aspectRatio(ofLocalFile: fileName) {
+            return ReportPhotoLayout.sanitized(aspect)
+        }
+        return ReportPhotoLayout.defaultAspectRatio
+    }
+
+    // MARK: - Segments
+
+    /// - Parameter leading: printed above the item box inside segment 0 (the
+    ///   orange divider opening the item list and/or a level heading bar), so
+    ///   it can never be stranded at a page foot apart from its item.
+    func segments(leading: AnyView?) -> [AnyView] {
+        let photos = item.photos(in: .description)
+        let aspects = photos.map(aspectRatio(of:))
+        let rows = ReportPhotoLayout.rows(aspectRatios: aspects, size: photoSize, columnFraction: columnFraction)
+        let rowCount = max(rows.count, 1)
+
+        return (0..<rowCount).map { rowIndex in
+            let isFirst = rowIndex == 0
+            let isLast = rowIndex == rowCount - 1
+            return AnyView(
+                VStack(alignment: .leading, spacing: 0) {
+                    if isFirst, let leading { leading }
+                    VStack(alignment: .leading, spacing: 0) {
+                        if isFirst {
+                            headerRow(lines: item.title.isEmpty ? [displayNumber] : [displayNumber, item.title])
+                            textRow
+                        }
+                        photoBand(rowIndex: rowIndex, isLast: isLast, rows: rows, photos: photos, aspects: aspects)
                     }
-                    Text(descriptionText)
-                        .font(FAFont.arial(12))
-                        .foregroundStyle(FAColor.navy)
+                    .modifier(ItemBoxEdges(top: isFirst, bottom: isLast))
+                    .padding(.horizontal, Self.horizontalInset)
+                    .padding(.top, isFirst ? Self.verticalInset : 0)
+                    .padding(.bottom, isLast ? Self.verticalInset : 0)
+                }
+            )
+        }
+    }
+
+    /// Opens a page that continues this item: the same ITEM header, marked
+    /// "(cont.)", over a strip of photo band that tops up the next row's seam
+    /// to the band's full padding.
+    var continuationHeader: AnyView {
+        AnyView(
+            VStack(alignment: .leading, spacing: 0) {
+                headerRow(lines: ["\(displayNumber) (cont.)"])
+                FAColor.nearWhiteFill.frame(height: Self.bandPadding - Self.rowSeam)
+            }
+            .modifier(ItemBoxEdges(top: true, bottom: false))
+            .padding(.horizontal, Self.horizontalInset)
+            .padding(.top, Self.verticalInset)
+        )
+    }
+
+    /// Closes the item's box at the foot of a page it continues past: the
+    /// band's bottom padding plus the bottom border.
+    var closer: AnyView {
+        AnyView(
+            FAColor.nearWhiteFill
+                .frame(height: Self.bandPadding)
+                .modifier(ItemBoxEdges(top: false, bottom: true))
+                .padding(.horizontal, Self.horizontalInset)
+        )
+    }
+
+    // MARK: - Pieces
+
+    private func headerRow(lines: [String]) -> some View {
+        HStack(spacing: 0) {
+            Text("ITEM")
+                .font(FAFont.arial(11, bold: true))
+                .foregroundStyle(.white)
+                .padding(8)
+                .frame(width: 70)
+                .background(FAColor.accentOrange)
+            VStack(alignment: .leading, spacing: 2) {
+                ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
+                    Text(line).font(FAFont.arial(13, bold: true))
+                }
+            }
+            .foregroundStyle(FAColor.navy)
+            .padding(8)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(FAColor.lightGrayFill)
+        }
+    }
+
+    /// A row with neither note filled in isn't printed at all, rather than
+    /// leaving an empty band under the item header.
+    @ViewBuilder
+    private var textRow: some View {
+        if !locationText.isEmpty || !descriptionText.isEmpty {
+            ItemRowLayout {
+                if showsLocationColumn {
+                    Text(locationText)
+                        .font(FAFont.arial(10, bold: true))
+                        .foregroundStyle(FAColor.midGray)
                         .padding(8)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .overlay(Divider(), alignment: .bottom)
+                Text(descriptionText)
+                    .font(FAFont.arial(12))
+                    .foregroundStyle(FAColor.navy)
+                    .padding(8)
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
-
-            ItemRowLayout(spacing: 8) {
-                if showsLocationColumn {
-                    photoGrid(for: .location)
-                }
-                photoGrid(for: .description)
-            }
-            .padding(8)
-            .background(FAColor.nearWhiteFill)
+            .overlay(Divider(), alignment: .bottom)
         }
-        .overlay(RoundedRectangle(cornerRadius: 0).stroke(FAColor.borderGray, lineWidth: 1))
-        .padding(.horizontal, 16)
-        .padding(.vertical, 10)
     }
 
-    /// Two equal columns, deliberately *not* a LazyVGrid: a lazy container only
-    /// materialises what a viewport asks for, and ImageRenderer's off-screen pass
-    /// (the PDF export) has no viewport. Photo counts per slot are small enough
-    /// that laziness bought nothing here anyway.
-    private func photoGrid(for slot: PhotoSlot) -> some View {
-        let photos = item.photos(in: slot)
-        let rows = stride(from: 0, to: photos.count, by: 2).map { start in
-            Array(photos[start..<min(start + 2, photos.count)])
+    /// One slice of the near-white photo band: the location photos (first row
+    /// only; later rows hold an empty spacer there so the 20/80 split - and so
+    /// the description photos' alignment - is unchanged) beside one packed
+    /// row of description photos.
+    private func photoBand(
+        rowIndex: Int,
+        isLast: Bool,
+        rows: [[Int]],
+        photos: [FieldReportItemPhoto],
+        aspects: [CGFloat]
+    ) -> some View {
+        ItemRowLayout(spacing: 8) {
+            if showsLocationColumn {
+                if rowIndex == 0 {
+                    locationStack
+                } else {
+                    Color.clear.frame(height: 0)
+                }
+            }
+            descriptionRow(rowIndex: rowIndex, rows: rows, photos: photos, aspects: aspects)
         }
-        return VStack(spacing: 4) {
-            ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
-                HStack(alignment: .top, spacing: 4) {
-                    ForEach(row) { photo in
+        .padding(.horizontal, Self.bandPadding)
+        .padding(.top, rowIndex == 0 ? Self.bandPadding : Self.rowSeam)
+        .padding(.bottom, isLast ? Self.bandPadding : 0)
+        .background(FAColor.nearWhiteFill)
+    }
+
+    /// Photos at the report's fixed photo height, widths from their own
+    /// aspect ratios, left-aligned - see ReportPhotoLayout. Deliberately plain
+    /// Layouts rather than a LazyVGrid or GeometryReader: a lazy container only
+    /// materialises what a viewport asks for, and ImageRenderer's off-screen
+    /// pass (the PDF export) has no viewport.
+    @ViewBuilder
+    private func descriptionRow(
+        rowIndex: Int,
+        rows: [[Int]],
+        photos: [FieldReportItemPhoto],
+        aspects: [CGFloat]
+    ) -> some View {
+        if rows.indices.contains(rowIndex) {
+            let indices = rows[rowIndex]
+            let geometry = ReportPhotoLayout.rowGeometry(
+                aspectRatios: indices.map { aspects[$0] },
+                size: photoSize,
+                columnFraction: columnFraction
+            )
+            PhotoRowLayout(
+                widths: geometry.widths,
+                height: geometry.height,
+                columnFraction: columnFraction,
+                gap: ReportPhotoLayout.gapFraction
+            ) {
+                ForEach(indices, id: \.self) { index in
+                    PreviewThumbnail(photo: photos[index], preloaded: images.photos[photos[index].id])
+                }
+            }
+        } else {
+            emptySlot(.description)
+        }
+    }
+
+    /// Location photos (the key-plan snippet) one per line at the full width
+    /// of the 20% column: two side by side there would each be too small to
+    /// read.
+    @ViewBuilder
+    private var locationStack: some View {
+        let photos = item.photos(in: .location)
+        if photos.isEmpty {
+            emptySlot(.location)
+        } else {
+            VStack(spacing: Self.rowSeam) {
+                ForEach(photos) { photo in
+                    PhotoRowLayout(
+                        widths: [1],
+                        height: 1 / aspectRatio(of: photo),
+                        columnFraction: 1,
+                        gap: 0
+                    ) {
                         PreviewThumbnail(photo: photo, preloaded: images.photos[photo.id])
-                            .frame(maxWidth: .infinity)
                     }
-                    // A lone photo (the only one in the slot, or an odd one out
-                    // trailing a full row) fills the whole row instead of being
-                    // squeezed to column width - matches the same fix in the
-                    // .docx's photoCellParagraph, which no longer halves a
-                    // single image's width either.
                 }
             }
         }
-        .frame(minHeight: photos.isEmpty ? 60 : nil)
-        .overlay {
-            if photos.isEmpty {
+    }
+
+    private func emptySlot(_ slot: PhotoSlot) -> some View {
+        Color.clear
+            .frame(maxWidth: .infinity, minHeight: 60)
+            .overlay {
                 Text(slot == .location ? "Insert site photo" : "Insert site photo / detail photo")
                     .font(FAFont.arial(9))
                     .foregroundStyle(FAColor.midGray)
                     .multilineTextAlignment(.center)
             }
+    }
+}
+
+/// One row of photos sized as ReportPhotoLayout describes them: `widths`,
+/// `height` and `gap` are fractions of U, the item's inner width, recovered
+/// from the column width this layout is offered (U = column / columnFraction).
+/// Sizing from the proposal - not a GeometryReader - is what lets the same
+/// view measure correctly under ImageRenderer for the PDF.
+private struct PhotoRowLayout: Layout {
+    var widths: [CGFloat]
+    var height: CGFloat
+    var columnFraction: CGFloat
+    var gap: CGFloat
+
+    private func columnWidth(_ proposed: CGFloat?) -> CGFloat {
+        guard let proposed, proposed.isFinite, proposed > 0 else { return 300 }
+        return proposed
+    }
+
+    private func unit(forColumnWidth width: CGFloat) -> CGFloat {
+        columnFraction > 0 ? width / columnFraction : width
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let width = columnWidth(proposal.width)
+        return CGSize(width: width, height: height * unit(forColumnWidth: width))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let unit = unit(forColumnWidth: bounds.width)
+        let rowHeight = height * unit
+        var x = bounds.minX
+        for (index, subview) in subviews.enumerated() {
+            let width = (widths.indices.contains(index) ? widths[index] : 0) * unit
+            subview.place(
+                at: CGPoint(x: x, y: bounds.minY),
+                anchor: .topLeading,
+                proposal: ProposedViewSize(width: width, height: rowHeight)
+            )
+            x += width + gap * unit
         }
+    }
+}
+
+/// Draws the chosen edges of an item's border. Each stacked segment of an
+/// item draws its left/right edges; only the first draws the top and only the
+/// last the bottom, so the stack reads as one box - and a page break between
+/// segments leaves no stray lines.
+private struct ItemBoxEdges: ViewModifier {
+    var top: Bool
+    var bottom: Bool
+
+    func body(content: Content) -> some View {
+        content.overlay {
+            ZStack {
+                HStack(spacing: 0) {
+                    edge.frame(width: 1)
+                    Spacer(minLength: 0)
+                    edge.frame(width: 1)
+                }
+                VStack(spacing: 0) {
+                    if top { edge.frame(height: 1) }
+                    Spacer(minLength: 0)
+                    if bottom { edge.frame(height: 1) }
+                }
+            }
+        }
+    }
+
+    private var edge: some View {
+        Rectangle().fill(FAColor.borderGray)
     }
 }
 
 private struct PreviewThumbnail: View {
     let photo: FieldReportItemPhoto
-    /// Supplied by the PDF pass, whose renderer never runs the `.task` below.
+    /// Resolved by the PDF pass; ImageRenderer never runs `.task`, so there is
+    /// no lazy loading here.
     let preloaded: UIImage?
-
-    @State private var image: UIImage?
 
     var body: some View {
         Group {
-            if let image = preloaded ?? image {
-                // Fit, not fill - same reason as PhotoSlotStrip's thumbnails,
-                // and doubly so here: this screen exists to preview what the
-                // .docx will contain, and the .docx never crops (every photo is
-                // sized by its own aspect ratio in DocxImage.inlineDrawing).
-                //
-                // Deliberately unconstrained in height: the photo takes the full
-                // width its column offers and the row grows to the height that
-                // implies, exactly as the .docx's inline drawing does. A fixed
-                // height here was what left the description photo printing small
-                // in the middle of an over-wide, half-empty row.
+            if let image = preloaded {
+                // Fit, not fill - the .docx never crops. The frame this is
+                // offered (PhotoRowLayout) already has the photo's own aspect
+                // ratio, so fitting fills it exactly.
                 Image(uiImage: image).resizable().scaledToFit()
             } else {
-                // Nothing to size from yet - hold a modest placeholder band open
-                // until the file loads (or, if it never does, print one).
-                Rectangle().fill(FAColor.lightGrayFill).frame(height: 60)
+                Rectangle().fill(FAColor.lightGrayFill)
             }
         }
-        .frame(maxWidth: .infinity)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(FAColor.lightGrayFill)
         .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
-        .task {
-            guard preloaded == nil, let fileName = photo.localFileName else { return }
-            image = UIImage(contentsOfFile: PhotoStorageService.url(for: fileName).path)
-        }
     }
 }

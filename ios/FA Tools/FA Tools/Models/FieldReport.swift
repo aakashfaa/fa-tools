@@ -51,6 +51,10 @@ final class FieldReport {
     var includeGeneralNotes: Bool = true
     var includeLocationPhotos: Bool = true
     var includeFloorReferences: Bool = true
+    /// How large item photos print (see ReportPhotoSize). Stored as the raw
+    /// string with an inline default for the same lightweight-migration reason
+    /// as the include* flags above.
+    var photoSizeRaw: String = ReportPhotoSize.medium.rawValue
     /// Free-form override for this one report's printed number (e.g.
     /// "ABC007"), replacing the prefix+sequence computation entirely when
     /// set. Optional, so `nil` is always a safe default for existing rows -
@@ -73,6 +77,11 @@ final class FieldReport {
     var syncStatus: SyncStatus {
         get { SyncStatus(rawValue: syncStatusRaw) ?? .pending }
         set { syncStatusRaw = newValue.rawValue }
+    }
+
+    var photoSize: ReportPhotoSize {
+        get { ReportPhotoSize(rawValue: photoSizeRaw) ?? .medium }
+        set { photoSizeRaw = newValue.rawValue }
     }
 
     /// The printed report number: a manual free-form override if one's been

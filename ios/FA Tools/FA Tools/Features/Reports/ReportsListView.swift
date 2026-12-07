@@ -22,7 +22,24 @@ struct ReportsListView: View {
         project.reports.sorted { ($0.reportDate, $0.createdAt) > ($1.reportDate, $1.createdAt) }
     }
 
+    /// Deleted underneath this screen - e.g. a sync pass removing a project
+    /// this account lost access to, or a report/item deleted on another
+    /// device, while it was open. Reading properties of a deleted SwiftData
+    /// model can trap, so nothing touches `project` once this is true (same
+    /// guard as LineItemCaptureView.isGone).
+    private var isGone: Bool {
+        project.isDeleted || project.modelContext == nil
+    }
+
     var body: some View {
+        if isGone {
+            Color.clear
+        } else {
+            content
+        }
+    }
+
+    private var content: some View {
         List {
             ForEach(sortedReports) { report in
                 NavigationLink(destination: ReportDetailView(report: report)) {
