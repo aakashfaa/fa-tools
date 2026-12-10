@@ -314,11 +314,20 @@ final class DocxImageRelationships {
 
     private(set) var embeds: [Embed] = []
     private var counter = 0
+    /// Every part's images share one word/media folder, but each part counts
+    /// from 1. Without a per-part prefix the two letterhead headers both wrote
+    /// word/media/image1_1.png - two zip entries with one name - so Word could
+    /// show one letterhead on every page or flag the file as damaged.
+    private let mediaPrefix: String
+
+    init(mediaPrefix: String = "image") {
+        self.mediaPrefix = mediaPrefix
+    }
 
     func addImage(data: Data, fileExtension: String) -> String {
         counter += 1
         let relID = "rIdImg\(counter)"
-        let fileName = "image\(counter)_\(embeds.count + 1).\(fileExtension)"
+        let fileName = "\(mediaPrefix)\(counter)_\(embeds.count + 1).\(fileExtension)"
         embeds.append(Embed(relID: relID, mediaFileName: fileName, data: data))
         return relID
     }

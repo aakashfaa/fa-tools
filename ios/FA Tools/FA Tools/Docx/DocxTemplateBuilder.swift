@@ -28,11 +28,11 @@ enum DocxTemplateBuilder {
         let documentXML = XMLParts.document(bodyXML: documentBodyXML)
         let documentRelsXML = XMLParts.documentRels(imageEmbeds: body.images.embeds)
 
-        let header2 = DocxHeaderBuilder()
+        let header2 = DocxHeaderBuilder(mediaPrefix: "header2-image")
         let header2XML = header2.buildFirstPageHeader()
         let header2RelsXML = XMLParts.headerRels(imageEmbeds: header2.images.embeds)
 
-        let header1 = DocxHeaderBuilder()
+        let header1 = DocxHeaderBuilder(mediaPrefix: "header1-image")
         let header1XML = header1.buildDefaultHeader(report: report)
         let header1RelsXML = XMLParts.headerRels(imageEmbeds: header1.images.embeds)
 
@@ -348,8 +348,9 @@ private final class DocxBodyBuilder {
         let titleStyle = RunStyle(font: DocxFont.arial, sizeHalfPoints: DocxFont.itemNumberTitleSize, color: DocxColor.navy, bold: true)
         var titleRuns = DocxRun.text(item.title, style: titleStyle)
         var titleRightTab: Int?
-        if item.status == .open {
-            // Flagged for follow-up: a small orange-outlined tag pushed to the
+        if item.status != nil {
+            // Flagged for follow-up (still open, or resolved on a later visit -
+            // an older report re-exported must still show what was flagged then): a small orange-outlined tag pushed to the
             // cell's right edge by a right tab stop (cell width minus the
             // standard 100-twip side margins, less a hair for the box border).
             // Non-breaking spaces pad the text inside the box.
@@ -630,7 +631,11 @@ private final class DocxBodyBuilder {
 // MARK: - Headers
 
 private final class DocxHeaderBuilder {
-    let images = DocxImageRelationships()
+    let images: DocxImageRelationships
+
+    init(mediaPrefix: String) {
+        images = DocxImageRelationships(mediaPrefix: mediaPrefix)
+    }
 
     func buildFirstPageHeader() -> String {
         guard let data = loadBundledImage(named: "letterhead-page1") else {

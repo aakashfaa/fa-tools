@@ -738,7 +738,9 @@ private struct LineItemPreviewParts {
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                if item.status == .open {
+                // .resolved too: resolving on a later visit mustn't strip the
+                // tag from the report where the item was flagged.
+                if item.status != nil {
                     followUpTag
                 }
             }
