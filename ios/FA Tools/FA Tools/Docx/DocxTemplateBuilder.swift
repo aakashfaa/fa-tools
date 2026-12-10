@@ -345,12 +345,20 @@ private final class DocxBodyBuilder {
             ),
             style: DocxCellStyle(widthTwips: cols[1] + cols[2], gridSpan: 2, fillColor: DocxColor.lightGrayFill)
         )
+        let titleStyle = RunStyle(font: DocxFont.arial, sizeHalfPoints: DocxFont.itemNumberTitleSize, color: DocxColor.navy, bold: true)
+        var titleRuns = DocxRun.text(item.title, style: titleStyle)
+        var titleRightTab: Int?
+        if item.status == .open {
+            // Flagged for follow-up: a small orange-outlined tag pushed to the
+            // cell's right edge by a right tab stop (cell width minus the
+            // standard 100-twip side margins, less a hair for the box border).
+            // Non-breaking spaces pad the text inside the box.
+            titleRightTab = cols[3] - 2 * DocxCellMargins.standard.horizontalTwips - 40
+            let tagStyle = RunStyle(font: DocxFont.arial, sizeHalfPoints: DocxFont.gridLabelSize, color: DocxColor.accentOrange, bold: true, boxColor: DocxColor.accentOrange)
+            titleRuns += DocxRun.tab() + DocxRun.text("\u{00A0}\u{2691} FOLLOW-UP\u{00A0}", style: tagStyle)
+        }
         let titleCell = DocxTableCell.make(
-            contentXML: DocxParagraph.simpleText(
-                item.title,
-                style: RunStyle(font: DocxFont.arial, sizeHalfPoints: DocxFont.itemNumberTitleSize, color: DocxColor.navy, bold: true),
-                keepNext: true
-            ),
+            contentXML: DocxParagraph.make(titleRuns, keepNext: true, rightTabTwips: titleRightTab),
             style: DocxCellStyle(widthTwips: cols[3], fillColor: DocxColor.lightGrayFill)
         )
         let row1 = DocxTableRow.make(cellsXML: itemLabelCell + numberCell + titleCell, cantSplit: true, repeatsAsHeader: true)
@@ -664,8 +672,14 @@ private final class DocxHeaderBuilder {
     }
 
     private func loadBundledImage(named name: String) -> Data? {
-        guard let url = Bundle.main.url(forResource: name, withExtension: "png") else { return nil }
-        return try? Data(contentsOf: url)
+        guard let url = Bundle.main.url(forResource: name, withExtension: "png"),
+              let data = try? Data(contentsOf: url) else { return nil }
+        // Xcode's "Compress PNG Files" step rewrites bundled PNGs into Apple's
+        // private CgBI variant (BGRA byte order, premultiplied alpha). Apple
+        // decoders read it fine, but Word on Windows swaps red/blue — the orange
+        // letterhead renders blue. Re-encode through UIKit so the .docx always
+        // carries a standard PNG, even if that build setting is turned back on.
+        return UIImage(data: data)?.pngData() ?? data
     }
 }
 

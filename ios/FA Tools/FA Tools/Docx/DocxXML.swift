@@ -37,6 +37,10 @@ struct RunStyle {
     var color: String = DocxColor.navy
     var bold: Bool = false
     var italic: Bool = false
+    /// Draws a thin box of this colour around the run (`<w:bdr>`) on a white
+    /// fill. Adjacent runs with the same box merge into one, which is how the
+    /// FOLLOW-UP tag is built.
+    var boxColor: String? = nil
 
     static let bodyText = RunStyle(font: DocxFont.arial, sizeHalfPoints: DocxFont.bodyTextSize, color: DocxColor.navy)
     static let smallLabel = RunStyle(font: DocxFont.arial, sizeHalfPoints: DocxFont.smallLabelSize, color: DocxColor.midGray, bold: true)
@@ -54,12 +58,20 @@ enum DocxRun {
         return runs.joined()
     }
 
+    /// A tab character, e.g. to jump to a paragraph's right-aligned tab stop.
+    static func tab() -> String { "<w:r><w:tab/></w:r>" }
+
     static func runProperties(_ style: RunStyle) -> String {
         var parts = "<w:rFonts w:ascii=\"\(style.font)\" w:hAnsi=\"\(style.font)\" w:cs=\"\(style.font)\"/>"
         if style.bold { parts += "<w:b/>" }
         if style.italic { parts += "<w:i/>" }
         parts += "<w:color w:val=\"\(style.color)\"/>"
         parts += "<w:sz w:val=\"\(style.sizeHalfPoints)\"/><w:szCs w:val=\"\(style.sizeHalfPoints)\"/>"
+        // CT_RPr order: ... sz, szCs, highlight, u, effect, bdr, shd.
+        if let box = style.boxColor {
+            parts += "<w:bdr w:val=\"single\" w:sz=\"8\" w:space=\"1\" w:color=\"\(box)\"/>"
+            parts += "<w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"\(DocxColor.white)\"/>"
+        }
         return "<w:rPr>\(parts)</w:rPr>"
     }
 
@@ -85,11 +97,13 @@ enum DocxParagraph {
         alignment: String? = nil,
         spacingAfterTwips: Int? = nil,
         spacingBeforeTwips: Int? = nil,
-        keepNext: Bool = false
+        keepNext: Bool = false,
+        rightTabTwips: Int? = nil
     ) -> String {
-        // Child order is CT_PPr's sequence: keepNext ... spacing ... jc.
+        // Child order is CT_PPr's sequence: keepNext ... tabs ... spacing ... jc.
         var inner = ""
         if keepNext { inner += "<w:keepNext/>" }
+        if let rightTabTwips { inner += "<w:tabs><w:tab w:val=\"right\" w:pos=\"\(rightTabTwips)\"/></w:tabs>" }
         if spacingAfterTwips != nil || spacingBeforeTwips != nil {
             let after = spacingAfterTwips.map { "w:after=\"\($0)\"" } ?? ""
             let before = spacingBeforeTwips.map { "w:before=\"\($0)\"" } ?? ""

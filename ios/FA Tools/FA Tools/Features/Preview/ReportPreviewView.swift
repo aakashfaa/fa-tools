@@ -731,9 +731,15 @@ private struct LineItemPreviewParts {
                 .padding(8)
                 .frame(width: 70)
                 .background(FAColor.accentOrange)
-            VStack(alignment: .leading, spacing: 2) {
-                ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
-                    Text(line).font(FAFont.arial(13, bold: true))
+            HStack(alignment: .center, spacing: 8) {
+                VStack(alignment: .leading, spacing: 2) {
+                    ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
+                        Text(line).font(FAFont.arial(13, bold: true))
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                if item.status == .open {
+                    followUpTag
                 }
             }
             .foregroundStyle(FAColor.navy)
@@ -741,6 +747,20 @@ private struct LineItemPreviewParts {
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(FAColor.lightGrayFill)
         }
+    }
+
+    /// Flagged for follow-up: the same small orange-outlined tag the .docx
+    /// export puts at the right end of the item's title row.
+    private var followUpTag: some View {
+        Text("\u{2691} FOLLOW-UP")
+            .font(FAFont.arial(9, bold: true))
+            .kerning(0.5)
+            .foregroundStyle(FAColor.accentOrange)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
+            .background(Color.white)
+            .overlay(RoundedRectangle(cornerRadius: 3).stroke(FAColor.accentOrange, lineWidth: 1.25))
+            .fixedSize()
     }
 
     /// A row with neither note filled in isn't printed at all, rather than
