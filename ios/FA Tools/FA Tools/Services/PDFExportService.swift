@@ -78,15 +78,27 @@ enum PDFExportService {
         height: CGFloat(DocxLayout.pageHeight) / 20
     )
 
-    /// Left/right reuse the template's own margins. The vertical inset is just a
-    /// printable margin - the .docx's much larger top margin only exists to
-    /// reserve room for a running header this export doesn't draw.
+    /// The template's own margins on every side. The letterhead drawn behind
+    /// each page puts the logo in the top band (page 1) and the bottom band
+    /// (every page), so the content box has to stay clear of both - exactly
+    /// the room the .docx margins reserve.
     static let margins = UIEdgeInsets(
-        top: 36,
+        top: CGFloat(DocxLayout.marginTop) / 20,
         left: CGFloat(DocxLayout.marginLeftRight) / 20,
-        bottom: 36,
+        bottom: CGFloat(DocxLayout.marginBottom) / 20,
         right: CGFloat(DocxLayout.marginLeftRight) / 20
     )
+
+    /// The same full-page letterhead rasters the .docx puts in its headers:
+    /// page 1 carries the top logo and address footer, later pages the bottom
+    /// logo. Loaded once; Quartz embeds a reused CGImage only once per file.
+    private static let letterheadFirstPage = letterhead(named: "letterhead-page1")
+    private static let letterheadLaterPages = letterhead(named: "letterhead-page2plus")
+
+    private static func letterhead(named name: String) -> CGImage? {
+        guard let url = Bundle.main.url(forResource: name, withExtension: "png") else { return nil }
+        return UIImage(contentsOfFile: url.path)?.cgImage
+    }
 
     /// The printable box: what a single page can hold.
     static var contentSize: CGSize {
@@ -112,8 +124,9 @@ enum PDFExportService {
         var mediaBox = CGRect(origin: .zero, size: pageSize)
         guard let pdf = CGContext(consumer: consumer, mediaBox: &mediaBox, nil) else { return nil }
 
+        var pageIndex = 0
         for group in paginate(blocks: blocks, contentSize: contentSize, rasterizationScale: rasterizationScale) {
-            draw(group: group, into: pdf, contentSize: contentSize, rasterizationScale: rasterizationScale)
+            draw(group: group, into: pdf, contentSize: contentSize, rasterizationScale: rasterizationScale, pageIndex: &pageIndex)
         }
         pdf.closePDF()
 
@@ -271,7 +284,8 @@ enum PDFExportService {
         group: [AnyView],
         into pdf: CGContext,
         contentSize: CGSize,
-        rasterizationScale: CGFloat
+        rasterizationScale: CGFloat,
+        pageIndex: inout Int
     ) {
         let page = VStack(alignment: .leading, spacing: 0) {
             ForEach(Array(group.enumerated()), id: \.offset) { $0.element }
@@ -279,6 +293,9 @@ enum PDFExportService {
         let renderer = ImageRenderer(content: page)
         renderer.proposedSize = ProposedViewSize(width: contentSize.width, height: nil)
 
+        // Copied out and back: an inout parameter can't be captured by the render closure.
+        var nextPage = pageIndex
+        defer { pageIndex = nextPage }
         renderer.render(rasterizationScale: rasterizationScale) { renderedSize, drawContent in
             guard renderedSize.height.isFinite, renderedSize.height > 0 else { return }
             let boxBottom = pageSize.height - margins.top - contentSize.height
@@ -299,6 +316,11 @@ enum PDFExportService {
                 // sheet, so paint one.
                 pdf.setFillColor(UIColor.white.cgColor)
                 pdf.fill(CGRect(origin: .zero, size: pageSize))
+                // Letterhead behind the content, full bleed, as in the .docx.
+                if let letterhead = nextPage == 0 ? letterheadFirstPage : letterheadLaterPages {
+                    pdf.draw(letterhead, in: CGRect(origin: .zero, size: pageSize))
+                }
+                nextPage += 1
 
                 pdf.saveGState()
                 // Clip before translating: keeps the other slices - and any block
